@@ -13,6 +13,12 @@ A friendly, two-column workspace & app quick starter for the Omarchy bar. Design
 - **Clear All (with 5s Undo) & Start All**: Safely clear your list or launch every paired app directly onto its assigned workspace.
 - **Bar Quick Action**: Left-click the bar chip to open the panel; right-click to immediately run **Start All** for the active preset.
 
+## Install & Removal
+
+Install via the **Omarchy Plugin Marketplace** (or clone into `~/.config/omarchy/plugins/ubruckhaus.quick-starter` and enable `ubruckhaus.quick-starter` in your bar).
+
+To remove: disable **Quick Starter** in Bar settings, delete `~/.config/omarchy/plugins/ubruckhaus.quick-starter`, and optionally remove `~/.local/share/omarchy-quick-starter/` and `~/.config/autostart/ubruckhaus.quick-starter-autolaunch.desktop`.
+
 ## Capabilities
 
 - `autostart`: Writes/removes `~/.config/autostart/ubruckhaus.quick-starter-autolaunch.desktop` only when the user explicitly toggles **Autostart on reboot** for a preset.
