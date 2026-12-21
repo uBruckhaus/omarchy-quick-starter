@@ -668,8 +668,14 @@ def handle_command(cmd: dict, store: dict, store_file: Path = STORE_FILE) -> dic
     elif action == "set_stay_open_on_start":
         store["stay_open_on_start"] = bool(cmd.get("value", True))
         saved = save_store(store, store_file)
+    elif action == "toggle_stay_open_on_start":
+        store["stay_open_on_start"] = not bool(store.get("stay_open_on_start", True))
+        saved = save_store(store, store_file)
     elif action == "set_stay_open_on_close":
         store["stay_open_on_close"] = bool(cmd.get("value", True))
+        saved = save_store(store, store_file)
+    elif action == "toggle_stay_open_on_close":
+        store["stay_open_on_close"] = not bool(store.get("stay_open_on_close", True))
         saved = save_store(store, store_file)
     elif action == "start_all":
         cfg = active_config(store)

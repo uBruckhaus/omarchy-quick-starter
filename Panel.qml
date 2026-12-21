@@ -303,7 +303,7 @@ Ui.Panel {
               Ui.ToggleSwitch {
                 checked: root.stayOpenOnStart
                 cursorRing: false
-                onToggled: root.send({ cmd: "set_stay_open_on_start", value: !root.stayOpenOnStart })
+                onToggled: root.send({ cmd: "toggle_stay_open_on_start" })
               }
             }
 
@@ -323,7 +323,7 @@ Ui.Panel {
               Ui.ToggleSwitch {
                 checked: root.stayOpenOnClose
                 cursorRing: false
-                onToggled: root.send({ cmd: "set_stay_open_on_close", value: !root.stayOpenOnClose })
+                onToggled: root.send({ cmd: "toggle_stay_open_on_close" })
               }
             }
           }
@@ -870,7 +870,7 @@ Ui.Panel {
                             text: (modelData.app_name || "") + (modelData.title && modelData.title !== modelData.app_name ? " — " + modelData.title : "")
                             color: root.fg
                             font.pixelSize: Style.font.caption
-                            width: parent.width - (openWsTag.visible ? openWsTag.implicitWidth + Style.space(16) : 0) - Style.space(34)
+                            width: parent.width - ((modelData.workspace || "") !== "" ? openWsTag.implicitWidth + Style.space(16) : 0) - Style.space(34)
                             elide: Text.ElideRight
                             textFormat: Text.PlainText
                           }

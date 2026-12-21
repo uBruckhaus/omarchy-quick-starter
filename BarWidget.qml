@@ -15,6 +15,9 @@ Ui.BarWidget {
   property var snapshot: ({ ok: true, store: { seen_welcome: true, active_config_id: "default", autostart_config_id: null, configs: [{ id: "default", name: "My Workspace Setup", pairs: [] }], custom_workspaces: [] }, workspaces: [], apps: [] })
   readonly property string scriptPath: Qt.resolvedUrl("scripts/quick-starter.py").toString().replace(/^file:\/\//, "")
   property var allApps: []
+  property var cmdQueue: []
+  property int cmdEpoch: 0
+  property int snapStartEpoch: 0
 
   onSnapshotChanged: {
     if (panelLoader.item) {
@@ -60,10 +63,18 @@ Ui.BarWidget {
   }
 
   function refreshSnapshot() {
-    if (!snapProc.running) snapProc.running = true
+    if (!snapProc.running) {
+      snapStartEpoch = cmdEpoch
+      snapProc.running = true
+    }
   }
 
   function runCommand(obj) {
+    if (cmdProc.running) {
+      cmdQueue.push(obj)
+      return
+    }
+    cmdEpoch += 1
     cmdProc.pendingArg = JSON.stringify(obj)
     cmdProc.running = true
   }
@@ -78,7 +89,9 @@ Ui.BarWidget {
           var data = JSON.parse(text)
           if (data && data.ok) {
             if (Array.isArray(data.apps)) root.allApps = data.apps
-            root.snapshot = data
+            if (root.snapStartEpoch === root.cmdEpoch) {
+              root.snapshot = Object.assign({}, root.snapshot || {}, data)
+            }
           }
         } catch (e) {}
       }
@@ -96,6 +109,14 @@ Ui.BarWidget {
           var data = JSON.parse(text)
           if (data && data.ok) root.snapshot = Object.assign({}, root.snapshot || {}, data)
         } catch (e) {}
+      }
+    }
+    onExited: {
+      if (root.cmdQueue.length > 0) {
+        var next = root.cmdQueue.shift()
+        root.cmdEpoch += 1
+        cmdProc.pendingArg = JSON.stringify(next)
+        cmdProc.running = true
       }
     }
   }

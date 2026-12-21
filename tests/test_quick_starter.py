@@ -277,6 +277,34 @@ class QuickStarterTests(unittest.TestCase):
             with mock.patch.object(qs.subprocess, "run", return_value=FakeProc(1)):
                 self.assertFalse(qs.close_open_app("0xabc1"))
 
+    def test_handle_command_refresh_and_close_one_app(self):
+        clients = json.dumps(
+            [{"address": "0xabc1", "class": "kitty", "title": "Term", "workspace": {"id": 1, "name": "1"}}]
+        )
+
+        class FakeProc:
+            def __init__(self, returncode=0, stdout=""):
+                self.returncode = returncode
+                self.stdout = stdout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store_file = Path(tmp) / "configs.json"
+            store = qs.load_store(store_file)
+            with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "sig"}):
+                with mock.patch.object(qs.subprocess, "run", return_value=FakeProc(0, clients)):
+                    resp = qs.handle_command({"cmd": "refresh_open_apps"}, store, store_file=store_file)
+                self.assertTrue(resp["ok"])
+                self.assertEqual(len(resp["open_apps"]), 1)
+
+                with mock.patch.object(qs.subprocess, "run", return_value=FakeProc(0, clients)) as mrun:
+                    bad = qs.handle_command(
+                        {"cmd": "close_one_app", "id": "0x123; rm -rf /"}, store, store_file=store_file
+                    )
+                    self.assertTrue(bad["ok"])
+                    self.assertEqual(bad["closed"], 0)
+                    for call in mrun.call_args_list:
+                        self.assertNotIn("closewindow", call[0][0])
+
 
 if __name__ == "__main__":
     unittest.main()
