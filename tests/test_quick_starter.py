@@ -332,11 +332,25 @@ class QuickStarterTests(unittest.TestCase):
                     self.assertEqual(resp["launched"], 1)
                     mlaunch.assert_called_once_with("2", "/usr/bin/kitty")
 
-                with mock.patch.object(qs, "load_store_checked", return_value=(store, None)):
-                    with mock.patch.object(qs, "launch_pair", return_value=True) as mlaunch:
-                        rc = qs.main(["--start-config", "default"])
-                        self.assertEqual(rc, 0)
-                        mlaunch.assert_called_once_with("2", "/usr/bin/kitty")
+                with (
+                    mock.patch.object(qs, "load_store_checked", return_value=(store, None)),
+                    mock.patch.object(qs, "wait_for_readiness", return_value={"ready": True}) as mwait,
+                    mock.patch.object(qs, "launch_pair", return_value=True) as mlaunch,
+                ):
+                    rc = qs.main(["--start-config", "default"])
+                    self.assertEqual(rc, 0)
+                    mwait.assert_called_once()
+                    mlaunch.assert_called_once_with("2", "/usr/bin/kitty")
+
+                with (
+                    mock.patch.object(qs, "load_store_checked", return_value=(store, None)),
+                    mock.patch.object(qs, "wait_for_readiness") as mwait,
+                    mock.patch.object(qs, "launch_pair", return_value=True) as mlaunch,
+                ):
+                    rc = qs.main(["--start-config", "default", "--no-wait"])
+                    self.assertEqual(rc, 0)
+                    mwait.assert_not_called()
+                    mlaunch.assert_called_once_with("2", "/usr/bin/kitty")
 
                 store["skip_running_on_start"] = False
                 with mock.patch.object(qs, "launch_pair", return_value=True) as mlaunch:
@@ -443,6 +457,110 @@ class QuickStarterTests(unittest.TestCase):
                         mrun.call_args_list[0][0][0],
                         ["hyprctl", "dispatch", "closewindow", "address:0xabc1"],
                     )
+
+    def test_readiness_route_and_dns_parsers(self):
+        v4 = (
+            "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n"
+            "wlan0\t00000000\t01B2A8C0\t0003\t0\t0\t600\t00000000\n"
+        )
+        self.assertTrue(qs.has_ipv4_default_route(v4))
+        self.assertFalse(qs.has_ipv4_default_route("Iface\tDestination\tGateway\tFlags\nlo\t00000000\t00000000\t0003\n"))
+
+        v6 = (
+            "00000000000000000000000000000000 00 00000000000000000000000000000000 00 "
+            "fe800000000000001e23a2fffe922a6c 00000258 00000001 00000000 00050003 wlan0\n"
+        )
+        self.assertTrue(qs.has_ipv6_default_route(v6))
+        self.assertFalse(qs.has_ipv6_default_route(v6.replace("wlan0", "lo")))
+
+        self.assertTrue(qs.has_resolv_nameserver("# comment\nnameserver 127.0.0.53\n"))
+        self.assertFalse(qs.has_resolv_nameserver("# nameserver 1.1.1.1\nsearch local\n"))
+
+    def test_wait_for_readiness_succeeds_and_times_out_cleanly(self):
+        with (
+            mock.patch.object(qs, "check_desktop_ready", return_value=(True, "ok")),
+            mock.patch.object(qs, "check_network_ready", return_value=(True, "ok")),
+            mock.patch.object(qs, "check_audio_ready", return_value=(True, "ok")),
+            mock.patch.object(qs, "check_bluetooth_ready", return_value=(True, "ok")),
+            mock.patch.object(qs, "READY_SETTLE_SECS", 0.0),
+            mock.patch.object(qs, "_notify_autostart_status"),
+        ):
+            res = qs.wait_for_readiness("Morning Work", timeout_secs=1.0)
+            self.assertTrue(res["ready"])
+            self.assertFalse(res["timed_out"])
+
+        with (
+            mock.patch.object(qs, "check_desktop_ready", return_value=(True, "ok")),
+            mock.patch.object(qs, "check_network_ready", return_value=(False, "connecting")),
+            mock.patch.object(qs, "check_audio_ready", return_value=(True, "ok")),
+            mock.patch.object(qs, "check_bluetooth_ready", return_value=(True, "ok")),
+            mock.patch.object(qs, "_notify_autostart_status") as mnotify,
+        ):
+            res = qs.wait_for_readiness("Morning Work", timeout_secs=0.0)
+            self.assertFalse(res["ready"])
+            self.assertTrue(res["timed_out"])
+            self.assertTrue(mnotify.called)
+
+    def test_check_network_audio_bluetooth_branches(self):
+        class FakeProc:
+            def __init__(self, returncode=0, stdout=""):
+                self.returncode = returncode
+                self.stdout = stdout
+
+        with mock.patch.object(qs.shutil, "which", return_value="/usr/bin/nmcli"):
+            with mock.patch.object(qs, "_kernel_has_route_and_dns", return_value=True):
+                with mock.patch.object(qs.subprocess, "run", return_value=FakeProc(0, "connected:full\n")):
+                    self.assertTrue(qs.check_network_ready()[0])
+                with mock.patch.object(qs.subprocess, "run", return_value=FakeProc(0, "connected:unknown\n")):
+                    self.assertTrue(qs.check_network_ready()[0])
+                with mock.patch.object(qs.subprocess, "run", return_value=FakeProc(0, "connected:none\n")):
+                    self.assertFalse(qs.check_network_ready()[0])
+                with mock.patch.object(qs.subprocess, "run", return_value=FakeProc(0, "connected:portal\n")):
+                    self.assertFalse(qs.check_network_ready()[0])
+                with mock.patch.object(qs.subprocess, "run", return_value=FakeProc(0, "connecting:none\n")):
+                    self.assertFalse(qs.check_network_ready()[0])
+
+        with (
+            mock.patch.object(qs.shutil, "which", return_value=None),
+            mock.patch.object(qs, "_kernel_has_route_and_dns", return_value=True),
+            mock.patch.object(qs, "_is_unit_enabled", return_value=True),
+        ):
+            self.assertTrue(qs.check_network_ready()[0])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": tmp}),
+                mock.patch.object(qs, "_is_unit_enabled", return_value=True),
+            ):
+                self.assertFalse(qs.check_audio_ready()[0])
+                (Path(tmp) / "pipewire-0").write_text("")
+                self.assertTrue(qs.check_audio_ready()[0])
+            with (
+                mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": tmp}),
+                mock.patch.object(qs, "_is_unit_enabled", return_value=False),
+            ):
+                (Path(tmp) / "pipewire-0").unlink()
+                self.assertTrue(qs.check_audio_ready()[0])
+
+        with mock.patch.object(qs, "_is_unit_enabled", return_value=False):
+            ok, msg = qs.check_bluetooth_ready()
+            self.assertTrue(ok)
+            self.assertEqual(msg, "Not enabled")
+
+    def test_notify_sanitizes_markup_and_unit_allowlist_blocks_arbitrary_units(self):
+        self.assertFalse(qs._is_unit_enabled("sshd.service"))
+        self.assertFalse(qs._is_unit_enabled("--root=/tmp"))
+
+        with (
+            mock.patch.object(qs.shutil, "which", return_value="/usr/bin/notify-send"),
+            mock.patch.object(qs.subprocess, "run") as mrun,
+        ):
+            qs._notify_autostart_status("--evil <b>Work</b>\n", "Wait <img src=x>&\x07ok")
+            argv = mrun.call_args[0][0]
+            self.assertIn("--", argv)
+            idx = argv.index("--")
+            self.assertEqual(argv[idx + 1], "--evil bWork/b")
+            self.assertEqual(argv[idx + 2], "Wait img src=xok")
 
 
 if __name__ == "__main__":

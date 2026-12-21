@@ -8,10 +8,12 @@ import json
 import os
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 STORE_DIR = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "omarchy-quick-starter"
@@ -835,6 +837,288 @@ def handle_command(cmd: dict, store: dict, store_file: Path = STORE_FILE) -> dic
     }
 
 
+DEFAULT_WAIT_TIMEOUT_SECS = 30.0
+READY_SETTLE_SECS = 0.6
+
+
+def has_ipv4_default_route(proc_net_route: str) -> bool:
+    """Return True if /proc/net/route contains an active non-loopback IPv4 default route."""
+    for line in proc_net_route.splitlines()[1:]:
+        cols = line.split()
+        if len(cols) < 4:
+            continue
+        iface, dest, flags_hex = cols[0], cols[1], cols[3]
+        try:
+            flags = int(flags_hex, 16)
+        except ValueError:
+            continue
+        if iface != "lo" and dest == "00000000" and (flags & 0x1) == 0x1:
+            return True
+    return False
+
+
+def has_ipv6_default_route(proc_net_ipv6_route: str) -> bool:
+    """Return True if /proc/net/ipv6_route contains an active non-loopback IPv6 default route."""
+    for line in proc_net_ipv6_route.splitlines():
+        cols = line.split()
+        if len(cols) < 10:
+            continue
+        dest, prefix, flags_hex, iface = cols[0], cols[1], cols[8], cols[9]
+        try:
+            flags = int(flags_hex, 16)
+        except ValueError:
+            continue
+        if (
+            iface != "lo"
+            and dest == "00000000000000000000000000000000"
+            and prefix == "00"
+            and (flags & 0x1) == 0x1
+        ):
+            return True
+    return False
+
+
+def has_resolv_nameserver(resolv_conf: str) -> bool:
+    """Return True if /etc/resolv.conf defines at least one nameserver."""
+    for line in resolv_conf.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.startswith("nameserver") and len(s) > 10 and s[10].isspace() and s[10:].strip():
+            return True
+    return False
+
+
+def _kernel_has_route_and_dns() -> bool:
+    has_route = False
+    try:
+        has_route = has_ipv4_default_route(Path("/proc/net/route").read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        pass
+    if not has_route:
+        try:
+            has_route = has_ipv6_default_route(
+                Path("/proc/net/ipv6_route").read_text(encoding="utf-8", errors="replace")
+            )
+        except OSError:
+            pass
+    if not has_route:
+        return False
+    try:
+        return has_resolv_nameserver(Path("/etc/resolv.conf").read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return False
+
+
+ALLOWED_READINESS_UNITS = frozenset(
+    {
+        "NetworkManager.service",
+        "bluetooth.service",
+        "pipewire.socket",
+        "pipewire.service",
+        "pulseaudio.socket",
+    }
+)
+
+
+def _is_unit_enabled(unit: str, user: bool = False) -> bool:
+    if unit not in ALLOWED_READINESS_UNITS or not shutil.which("systemctl"):
+        return False
+    cmd = ["systemctl"] + (["--user"] if user else []) + ["is-enabled", unit]
+    try:
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        return res.stdout.strip() in ("enabled", "enabled-runtime", "static", "indirect", "alias")
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def check_desktop_ready() -> tuple[bool, str]:
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return True, "Desktop ready"
+    try:
+        res = subprocess.run(
+            ["hyprctl", "workspaces", "-j"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+            check=False,
+        )
+        if res.returncode == 0:
+            return True, "Hyprland ready"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return False, "Waiting for Hyprland…"
+
+
+def check_network_ready() -> tuple[bool, str]:
+    route_and_dns = _kernel_has_route_and_dns()
+    if shutil.which("nmcli"):
+        try:
+            res = subprocess.run(
+                ["nmcli", "-t", "-f", "STATE,CONNECTIVITY", "general"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                parts = res.stdout.strip().splitlines()[0].split(":", 1)
+                state = parts[0].strip().lower()
+                conn = parts[1].strip().lower() if len(parts) > 1 else ""
+                if state == "connected":
+                    if conn == "full":
+                        return True, "Connected"
+                    if conn in ("", "unknown") and route_and_dns:
+                        return True, "Connected"
+                    if conn == "portal":
+                        return False, "Captive portal / verifying internet…"
+                    if conn == "limited":
+                        return False, "Limited connectivity, waiting…"
+                    return False, "Verifying internet…"
+                if state != "connecting" and route_and_dns:
+                    return True, "Connected"
+                return False, f"Network: {state or 'connecting'}…"
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if route_and_dns:
+        return True, "Connected"
+    if _is_unit_enabled("NetworkManager.service"):
+        return False, "Starting NetworkManager…"
+    return False, "Waiting for network route & DNS…"
+
+
+def check_audio_ready() -> tuple[bool, str]:
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime_dir:
+        return True, "Audio ready"
+    base = Path(runtime_dir)
+    if (base / "pipewire-0").exists():
+        return True, "PipeWire ready"
+    if (base / "pulse" / "native").exists():
+        return True, "PulseAudio ready"
+    audio_enabled = (
+        _is_unit_enabled("pipewire.socket", user=True)
+        or _is_unit_enabled("pipewire.service", user=True)
+        or _is_unit_enabled("pulseaudio.socket", user=True)
+    )
+    if not audio_enabled:
+        return True, "Not enabled"
+    return False, "Waiting for PipeWire audio…"
+
+
+def check_bluetooth_ready() -> tuple[bool, str]:
+    if not _is_unit_enabled("bluetooth.service"):
+        return True, "Not enabled"
+    if not shutil.which("busctl"):
+        return True, "Bluetooth ready"
+    try:
+        res = subprocess.run(
+            ["busctl", "--system", "status", "org.bluez"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+            check=False,
+        )
+        if res.returncode == 0:
+            return True, "BlueZ ready"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return False, "Waiting for Bluetooth…"
+
+
+def _sanitize_notify_text(text: str, limit: int = 200) -> str:
+    """Strip control characters and notification markup (<>&) before passing to notify-send."""
+    cleaned = re.sub(r"[\x00-\x1f\x7f<>&]", "", str(text))
+    return " ".join(cleaned.split())[:limit]
+
+
+def _notify_autostart_status(title: str, body: str, expire_ms: int = 3500) -> None:
+    if not shutil.which("notify-send"):
+        return
+    safe_title = _sanitize_notify_text(title, limit=100) or "Quick Starter"
+    safe_body = _sanitize_notify_text(body, limit=240)
+    try:
+        subprocess.run(
+            [
+                "notify-send",
+                "-a",
+                "Quick Starter",
+                "-i",
+                "system-run-symbolic",
+                "-t",
+                str(max(500, min(10000, int(expire_ms)))),
+                "-h",
+                "string:x-canonical-private-synchronous:ubruckhaus-quick-starter",
+                "--",
+                safe_title,
+                safe_body,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def wait_for_readiness(preset_name: str, timeout_secs: float = DEFAULT_WAIT_TIMEOUT_SECS) -> dict:
+    """Wait for desktop, network, audio, and bluetooth services before autostart launch."""
+    start = time.monotonic()
+    last_notify = 0.0
+    notified = False
+    while True:
+        desk_ok, desk_msg = check_desktop_ready()
+        net_ok, net_msg = check_network_ready()
+        audio_ok, audio_msg = check_audio_ready()
+        bt_ok, bt_msg = check_bluetooth_ready()
+        elapsed = time.monotonic() - start
+        all_ok = desk_ok and net_ok and audio_ok and bt_ok
+        if all_ok:
+            if notified:
+                _notify_autostart_status(
+                    f"Quick Starter · {preset_name}",
+                    "All services ready — launching apps…",
+                    expire_ms=2500,
+                )
+            time.sleep(READY_SETTLE_SECS)
+            return {"ready": True, "timed_out": False, "elapsed": elapsed}
+        if elapsed >= timeout_secs:
+            _notify_autostart_status(
+                f"Quick Starter · {preset_name}",
+                "Service wait timed out — launching apps anyway…",
+                expire_ms=3000,
+            )
+            return {"ready": False, "timed_out": True, "elapsed": elapsed}
+        if elapsed - last_notify >= 2.0 or not notified:
+            pending = []
+            if not desk_ok:
+                pending.append(desk_msg)
+            if not net_ok:
+                pending.append(net_msg)
+            if not audio_ok:
+                pending.append(audio_msg)
+            if not bt_ok:
+                pending.append(bt_msg)
+            _notify_autostart_status(
+                f"Quick Starter · {preset_name}",
+                f"Waiting ({int(elapsed)}s / {int(timeout_secs)}s): " + " · ".join(pending),
+                expire_ms=4000,
+            )
+            notified = True
+            last_notify = elapsed
+        remaining = timeout_secs - (time.monotonic() - start)
+        if remaining <= 0:
+            continue
+        time.sleep(min(0.6, remaining))
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     store, store_err = load_store_checked()
@@ -842,8 +1126,11 @@ def main(argv: list[str] | None = None) -> int:
         if store_err:
             return 1
         cid = args[1]
+        no_wait = "--no-wait" in args[2:]
         for cfg in store["configs"]:
             if cfg.get("id") == cid:
+                if cfg.get("pairs") and not no_wait:
+                    wait_for_readiness(str(cfg.get("name") or cid))
                 launch_pairs_for_config(cfg, store)
                 return 0
         return 0
