@@ -533,23 +533,64 @@ def _norm_ws(ws: str) -> str:
     return s.lower()
 
 
-def is_pair_running_on_workspace(pair: dict, open_apps: list[dict]) -> bool:
-    """Return True if an open window already matches `pair` on its target workspace."""
-    target_ws = _norm_ws(str(pair.get("workspace") or ""))
-    app_name = str(pair.get("app_name") or "").strip().lower()
-    exec_cmd = str(pair.get("exec") or "")
+def _extract_exec_identifiers(exec_cmd: str) -> tuple[str, str, str, str]:
+    """Return (bin_name, bin_base, flatpak_id, app_id) from an Exec command."""
     try:
         tokens = shlex.split(exec_cmd)
     except ValueError:
         tokens = exec_cmd.split()
-    bin_name = ""
+
+    # Unwrap `sh -c "..."` / `bash -c "..."`
+    if len(tokens) >= 3 and Path(tokens[0]).name in ("sh", "bash") and tokens[1] == "-c":
+        try:
+            tokens = shlex.split(tokens[2])
+        except ValueError:
+            tokens = tokens[2].split()
+
     app_id = ""
-    for tok in tokens:
+    flatpak_id = ""
+    flatpak_cmd = ""
+    bin_name = ""
+    is_flatpak = False
+
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
         if tok.startswith("--app-id="):
             app_id = tok.split("=", 1)[1].strip("\"'").lower()
-        elif not bin_name and tok not in ("env", "/usr/bin/env") and not tok.startswith("-") and "=" not in tok:
-            bin_name = Path(tok).name.lower()
+        elif tok.startswith("--command="):
+            flatpak_cmd = Path(tok.split("=", 1)[1].strip("\"'")).name.lower()
+        elif tok in ("env", "/usr/bin/env"):
+            pass
+        elif "=" in tok and not tok.startswith("/") and not bin_name:
+            pass
+        elif tok.startswith("-"):
+            # Skip option value for flags like `--branch stable` or `--profile-directory Default`
+            if "=" not in tok and i + 1 < len(tokens) and not tokens[i + 1].startswith("-") and is_flatpak:
+                i += 1
+        elif not bin_name:
+            base = Path(tok).name.lower()
+            if base == "flatpak":
+                is_flatpak = True
+                bin_name = base
+            else:
+                bin_name = base
+        elif is_flatpak and tok != "run" and not flatpak_id:
+            flatpak_id = tok.lower()
+        i += 1
+
+    if is_flatpak:
+        effective = flatpak_cmd or (flatpak_id.rsplit(".", 1)[-1] if flatpak_id else "")
+        bin_name = effective
     bin_base = bin_name.removesuffix("-stable").removesuffix("-bin")
+    return bin_name, bin_base, flatpak_id, app_id
+
+
+def is_pair_running_on_workspace(pair: dict, open_apps: list[dict]) -> bool:
+    """Return True if an open window already matches `pair` on its target workspace."""
+    target_ws = _norm_ws(str(pair.get("workspace") or ""))
+    app_name = str(pair.get("app_name") or "").strip().lower()
+    bin_name, bin_base, flatpak_id, app_id = _extract_exec_identifiers(str(pair.get("exec") or ""))
 
     for w in open_apps:
         win_ws = _norm_ws(str(w.get("workspace") or ""))
@@ -557,14 +598,30 @@ def is_pair_running_on_workspace(pair: dict, open_apps: list[dict]) -> bool:
         if target_ws not in (win_ws, win_ws_name):
             continue
         wa = str(w.get("app_name") or "").strip().lower()
-        wt = str(w.get("title") or "").strip().lower()
-        if (
-            (app_id and app_id in wa)
-            or (bin_base and wa in (bin_name, bin_base))
-            or (app_name and (wa == app_name or wt == app_name))
-        ):
+        if app_id:
+            if wa == f"crx_{app_id}" or app_id in wa:
+                return True
+            continue
+        if flatpak_id and (wa == flatpak_id or wa.rsplit(".", 1)[-1] == flatpak_id.rsplit(".", 1)[-1]):
+            return True
+        if bin_base and wa in (bin_name, bin_base):
+            return True
+        if app_name and wa == app_name:
             return True
     return False
+
+
+def launch_pairs_for_config(cfg: dict, store: dict) -> int:
+    """Launch pairs for `cfg`, skipping already-running pairs when enabled."""
+    skip_running = bool(store.get("skip_running_on_start", True))
+    open_apps = list_open_apps() if skip_running else []
+    launched = 0
+    for p in cfg.get("pairs", []):
+        if skip_running and is_pair_running_on_workspace(p, open_apps):
+            continue
+        if launch_pair(str(p.get("workspace", "")), str(p.get("exec", ""))):
+            launched += 1
+    return launched
 
 
 def launch_pair(ws: str, exec_cmd: str) -> bool:
@@ -727,15 +784,7 @@ def handle_command(cmd: dict, store: dict, store_file: Path = STORE_FILE) -> dic
         store["skip_running_on_start"] = not bool(store.get("skip_running_on_start", True))
         saved = save_store(store, store_file)
     elif action == "start_all":
-        cfg = active_config(store)
-        skip_running = bool(store.get("skip_running_on_start", True))
-        open_apps = list_open_apps() if skip_running else []
-        launched = 0
-        for p in cfg.get("pairs", []):
-            if skip_running and is_pair_running_on_workspace(p, open_apps):
-                continue
-            if launch_pair(str(p.get("workspace", "")), str(p.get("exec", ""))):
-                launched += 1
+        launched = launch_pairs_for_config(active_config(store), store)
         return {
             "ok": True,
             "launched": launched,
@@ -791,12 +840,7 @@ def main(argv: list[str] | None = None) -> int:
         cid = args[1]
         for cfg in store["configs"]:
             if cfg.get("id") == cid:
-                skip_running = bool(store.get("skip_running_on_start", True))
-                open_apps = list_open_apps() if skip_running else []
-                for p in cfg.get("pairs", []):
-                    if skip_running and is_pair_running_on_workspace(p, open_apps):
-                        continue
-                    launch_pair(str(p.get("workspace", "")), str(p.get("exec", "")))
+                launch_pairs_for_config(cfg, store)
                 return 0
         return 0
     if args == ["--snapshot"]:

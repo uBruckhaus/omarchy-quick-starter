@@ -255,11 +255,41 @@ class QuickStarterTests(unittest.TestCase):
         self.assertFalse(
             qs.is_pair_running_on_workspace(
                 settings_pair,
-                [{"workspace": "1", "app_name": "firefox", "title": "Settings — Mozilla Firefox"}],
+                [{"workspace": "1", "app_name": "firefox", "title": "Settings"}],
+            )
+        )
+        # Flatpak app matching
+        flatpak_code = {
+            "workspace": "1",
+            "app_name": "Visual Studio Code",
+            "exec": "/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=code com.visualstudio.code",
+        }
+        self.assertTrue(
+            qs.is_pair_running_on_workspace(
+                flatpak_code,
+                [{"workspace": "1", "app_name": "com.visualstudio.code", "title": "VS Code"}],
+            )
+        )
+        # PWA --app-id must NOT match an ordinary Chrome window
+        pwa_pair = {
+            "workspace": "1",
+            "app_name": "Apple TV",
+            "exec": "/opt/google/chrome/google-chrome --profile-directory=Default --app-id=jhjcdofpkbdhhdfaemgoohfffcfiggpe",
+        }
+        self.assertFalse(
+            qs.is_pair_running_on_workspace(
+                pwa_pair,
+                [{"workspace": "1", "app_name": "google-chrome", "title": "New Tab"}],
+            )
+        )
+        self.assertTrue(
+            qs.is_pair_running_on_workspace(
+                pwa_pair,
+                [{"workspace": "1", "app_name": "crx_jhjcdofpkbdhhdfaemgoohfffcfiggpe", "title": "Apple TV"}],
             )
         )
 
-    def test_start_all_respects_skip_running_on_start(self):
+    def test_start_all_and_autostart_respect_skip_running_on_start(self):
         with tempfile.TemporaryDirectory() as tmp:
             store_file = Path(tmp) / "configs.json"
             store = qs.load_store(store_file)
@@ -274,6 +304,12 @@ class QuickStarterTests(unittest.TestCase):
                     self.assertTrue(resp["ok"])
                     self.assertEqual(resp["launched"], 1)
                     mlaunch.assert_called_once_with("2", "/usr/bin/kitty")
+
+                with mock.patch.object(qs, "load_store_checked", return_value=(store, None)):
+                    with mock.patch.object(qs, "launch_pair", return_value=True) as mlaunch:
+                        rc = qs.main(["--start-config", "default"])
+                        self.assertEqual(rc, 0)
+                        mlaunch.assert_called_once_with("2", "/usr/bin/kitty")
 
                 store["skip_running_on_start"] = False
                 with mock.patch.object(qs, "launch_pair", return_value=True) as mlaunch:
