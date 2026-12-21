@@ -1,0 +1,28 @@
+# Quick Starter (Omarchy Bar Widget)
+
+A friendly, two-column workspace & app quick starter for the Omarchy bar. Designed for beginners and power users alike: pick or define a workspace on the left, click any app on the right, save named presets, optionally autostart a preset on reboot, and launch everything in one click.
+
+## Features
+
+- **First-start Welcome Guide**: 3-step visual onboarding on first launch (reopen anytime via `?`).
+- **Two-Column Builder**:
+  - **Column 1 — Workspace**: Pick an existing Hyprland workspace (`1..6` + live workspaces) or define your own custom workspace name.
+  - **Column 2 — Pick App**: Search installed desktop applications and click once to pair them with the selected workspace.
+- **Named Starter Presets**: Create, switch, rename, and delete named setups (e.g. *Morning Work*, *Coding*, *Gaming*).
+- **Autostart on Reboot**: Toggle reboot/login autostart for your chosen preset (writes an XDG autostart `.desktop` entry).
+- **Clear All (with 5s Undo) & Start All**: Safely clear your list or launch every paired app directly onto its assigned workspace.
+- **Bar Quick Action**: Left-click the bar chip to open the panel; right-click to immediately run **Start All** for the active preset.
+
+## Capabilities
+
+- `autostart`: Writes/removes `~/.config/autostart/ubruckhaus.quick-starter-autolaunch.desktop` only when the user explicitly toggles **Autostart on reboot** for a preset.
+- `hyprctl`: Queries live workspaces (`hyprctl workspaces -j`) and spawns paired apps onto their target workspaces (`hyprctl dispatch exec`).
+
+## Languages and settings
+
+Built-in translations for 8 languages: English (`en`), German (`de`), French (`fr`), Spanish (`es`), Italian (`it`), Portuguese (`pt`), Dutch (`nl`), and Polish (`pl`).
+Defaults to your system language (`LC_ALL` / `LC_MESSAGES` / `LANG`), and can be overridden in the panel's **Settings** (`⚙`) along with card corner styles and reboot autostart.
+
+## License
+
+MIT

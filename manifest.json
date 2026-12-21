@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "ubruckhaus.quick-starter",
+  "name": "Quick Starter",
+  "version": "0.1.0",
+  "author": "uBruckhaus",
+  "description": "Friendly two-column workspace and app quick starter: pick or define a workspace, pick apps to launch there, save named presets, and autostart a preset on login.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Quick Starter",
+    "description": "Two-column workspace & app launcher with named presets and login autostart",
+    "category": "Utility",
+    "defaultSection": "left",
+    "allowMultiple": false
+  },
+  "license": "MIT"
+}
