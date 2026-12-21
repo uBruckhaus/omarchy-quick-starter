@@ -197,5 +197,30 @@ class QuickStarterTests(unittest.TestCase):
         )
 
 
+    def test_stay_open_defaults_and_toggles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store_file = Path(tmp) / "configs.json"
+            store = qs.load_store(store_file)
+            self.assertTrue(store["stay_open_on_start"])
+            self.assertTrue(store["stay_open_on_close"])
+
+            resp = qs.handle_command(
+                {"cmd": "set_stay_open_on_start", "value": False}, store, store_file=store_file
+            )
+            self.assertTrue(resp["ok"])
+            self.assertFalse(resp["store"]["stay_open_on_start"])
+
+            resp2 = qs.handle_command(
+                {"cmd": "set_stay_open_on_close", "value": False}, resp["store"], store_file=store_file
+            )
+            self.assertTrue(resp2["ok"])
+            self.assertFalse(resp2["store"]["stay_open_on_close"])
+
+    def test_close_open_app_rejects_invalid_address(self):
+        self.assertFalse(qs.close_open_app("0x123; rm -rf /"))
+        self.assertFalse(qs.close_open_app("$(whoami)"))
+        self.assertFalse(qs.close_open_app("not-an-address"))
+
+
 if __name__ == "__main__":
     unittest.main()

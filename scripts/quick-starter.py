@@ -264,6 +264,8 @@ def _default_store() -> dict:
         "autostart_config_id": None,
         "configs": [{"id": "default", "name": "My Workspace Setup", "pairs": []}],
         "custom_workspaces": [],
+        "stay_open_on_start": True,
+        "stay_open_on_close": True,
         "next_pair_id": 1,
     }
 
@@ -296,6 +298,8 @@ def load_store_checked(store_file: Path = STORE_FILE) -> tuple[dict, str | None]
     data.setdefault("seen_welcome", False)
     data.setdefault("autostart_config_id", None)
     data.setdefault("custom_workspaces", [])
+    data.setdefault("stay_open_on_start", True)
+    data.setdefault("stay_open_on_close", True)
     data.setdefault("next_pair_id", 1)
     return data, None
 
@@ -402,6 +406,76 @@ def sync_autostart(config_id: str | None, autostart_file: Path = AUTOSTART_FILE)
         return False
 
 
+def list_open_apps() -> list[dict]:
+    """List currently open Hyprland client windows across workspaces."""
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return []
+    try:
+        out = subprocess.run(
+            ["hyprctl", "clients", "-j"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if out.returncode != 0 or not out.stdout:
+            return []
+        clients = json.loads(out.stdout)
+        if not isinstance(clients, list):
+            return []
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        return []
+
+    windows: list[dict] = []
+    for item in clients:
+        if not isinstance(item, dict):
+            continue
+        addr = str(item.get("address") or "")
+        if not ADDR_RE.match(addr):
+            continue
+        wclass = str(item.get("class") or "")
+        lower = wclass.lower()
+        if "quick-starter" in lower or "cosmicmaprismaquickstarter" in lower:
+            continue
+        title = str(item.get("title") or wclass or "App")
+        ws_obj = item.get("workspace")
+        ws = ""
+        if isinstance(ws_obj, dict):
+            wid = ws_obj.get("id")
+            if isinstance(wid, int) and wid > 0:
+                ws = str(wid)
+            else:
+                ws = str(ws_obj.get("name") or "")
+        windows.append(
+            {
+                "id": addr,
+                "app_name": wclass or title,
+                "title": title,
+                "workspace": ws,
+            }
+        )
+    return windows
+
+
+def close_open_app(addr: str) -> bool:
+    """Gracefully close a single Hyprland client window by validated address."""
+    if not ADDR_RE.match(addr):
+        return False
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return False
+    try:
+        res = subprocess.run(
+            ["hyprctl", "dispatch", "closewindow", f"address:{addr}"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+            check=False,
+        )
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def close_all_open_apps() -> int:
     """Gracefully close all open Hyprland client windows across workspaces."""
     if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
@@ -500,6 +574,14 @@ def handle_command(cmd: dict, store: dict, store_file: Path = STORE_FILE) -> dic
             "store": store,
             "workspaces": list_workspaces(store.get("custom_workspaces", [])),
             "apps": discover_apps(),
+            "open_apps": list_open_apps(),
+        }
+    if action == "refresh_open_apps":
+        return {
+            "ok": True,
+            "store": store,
+            "workspaces": list_workspaces(store.get("custom_workspaces", [])),
+            "open_apps": list_open_apps(),
         }
     before = copy.deepcopy(store)
     saved = True
@@ -583,6 +665,12 @@ def handle_command(cmd: dict, store: dict, store_file: Path = STORE_FILE) -> dic
         if isinstance(pairs, list):
             active_config(store)["pairs"] = pairs[:100]
             saved = save_store(store, store_file)
+    elif action == "set_stay_open_on_start":
+        store["stay_open_on_start"] = bool(cmd.get("value", True))
+        saved = save_store(store, store_file)
+    elif action == "set_stay_open_on_close":
+        store["stay_open_on_close"] = bool(cmd.get("value", True))
+        saved = save_store(store, store_file)
     elif action == "start_all":
         cfg = active_config(store)
         launched = 0
@@ -594,6 +682,7 @@ def handle_command(cmd: dict, store: dict, store_file: Path = STORE_FILE) -> dic
             "launched": launched,
             "store": store,
             "workspaces": list_workspaces(store.get("custom_workspaces", [])),
+            "open_apps": list_open_apps(),
         }
     elif action == "close_all_apps":
         closed = close_all_open_apps()
@@ -602,6 +691,17 @@ def handle_command(cmd: dict, store: dict, store_file: Path = STORE_FILE) -> dic
             "closed": closed,
             "store": store,
             "workspaces": list_workspaces(store.get("custom_workspaces", [])),
+            "open_apps": list_open_apps(),
+        }
+    elif action == "close_one_app":
+        addr = str(cmd.get("id") or "")
+        closed = close_open_app(addr)
+        return {
+            "ok": closed,
+            "closed": 1 if closed else 0,
+            "store": store,
+            "workspaces": list_workspaces(store.get("custom_workspaces", [])),
+            "open_apps": list_open_apps(),
         }
 
     if not saved:

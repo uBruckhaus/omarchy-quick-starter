@@ -17,6 +17,8 @@ Ui.Panel {
 
   property bool settingsOpen: false
   property bool showWelcomeOverlay: false
+  property bool openAppsDropdown: false
+  property bool queueSortByApp: false
   property string selectedWorkspace: "1"
   property string searchQuery: ""
   property string configMode: "" // "" | "create" | "rename"
@@ -34,6 +36,38 @@ Ui.Panel {
     return configs.length > 0 ? configs[0] : ({ id: "default", name: "My Workspace Setup", pairs: [] })
   }
   readonly property var pairs: activeConfig.pairs || []
+  readonly property var openApps: snapshot.open_apps || []
+  readonly property bool stayOpenOnStart: store.stay_open_on_start !== false
+  readonly property bool stayOpenOnClose: store.stay_open_on_close !== false
+  readonly property var sortedPairs: {
+    var list = pairs.slice()
+    list.sort(function(a, b) {
+      if (queueSortByApp) {
+        var aa = String(a.app_name || "").toLowerCase()
+        var ba = String(b.app_name || "").toLowerCase()
+        if (aa < ba) return -1
+        if (aa > ba) return 1
+      }
+      var aws = String(a.workspace || "").trim()
+      var bws = String(b.workspace || "").trim()
+      var an = parseInt(aws, 10)
+      var bn = parseInt(bws, 10)
+      var aNum = !isNaN(an) && String(an) === aws
+      var bNum = !isNaN(bn) && String(bn) === bws
+      if (aNum && bNum && an !== bn) return an - bn
+      if (aNum !== bNum) return aNum ? -1 : 1
+      var al = aws.toLowerCase()
+      var bl = bws.toLowerCase()
+      if (al < bl) return -1
+      if (al > bl) return 1
+      var na = String(a.app_name || "").toLowerCase()
+      var nb = String(b.app_name || "").toLowerCase()
+      if (na < nb) return -1
+      if (na > nb) return 1
+      return 0
+    })
+    return list
+  }
   readonly property bool isAutostart: store.autostart_config_id && store.autostart_config_id === activeConfig.id
   readonly property bool showWelcome: (store.seen_welcome === false) || showWelcomeOverlay
 
@@ -47,7 +81,7 @@ Ui.Panel {
 
   function t(key, args) { return hostWidget ? hostWidget.t(key, args) : key }
   function send(obj) { if (hostWidget) hostWidget.runCommand(obj) }
-  function close() { settingsOpen = false; configMode = ""; showWelcomeOverlay = false; visible = false }
+  function close() { settingsOpen = false; configMode = ""; showWelcomeOverlay = false; openAppsDropdown = false; visible = false }
 
   Timer {
     id: undoTimer
@@ -88,7 +122,8 @@ Ui.Panel {
       anchors.fill: parent
       blocked: wsInput.activeFocus || searchInput.activeFocus || configInput.activeFocus
       onCloseRequested: {
-        if (root.configMode !== "") root.configMode = ""
+        if (root.openAppsDropdown) root.openAppsDropdown = false
+        else if (root.configMode !== "") root.configMode = ""
         else if (root.settingsOpen) root.settingsOpen = false
         else root.close()
       }
@@ -236,6 +271,46 @@ Ui.Panel {
                 checked: root.isAutostart
                 cursorRing: false
                 onToggled: root.send({ cmd: "toggle_autostart" })
+              }
+            }
+
+            Row {
+              width: parent.width
+              spacing: Style.space(10)
+              Text {
+                width: Style.space(130)
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.t("stayOpenOnStart")
+                color: root.dim
+                font.family: root.bar ? root.bar.fontFamily : "sans-serif"
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+              }
+              Ui.ToggleSwitch {
+                checked: root.stayOpenOnStart
+                cursorRing: false
+                onToggled: root.send({ cmd: "set_stay_open_on_start", value: !root.stayOpenOnStart })
+              }
+            }
+
+            Row {
+              width: parent.width
+              spacing: Style.space(10)
+              Text {
+                width: Style.space(130)
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.t("stayOpenOnClose")
+                color: root.dim
+                font.family: root.bar ? root.bar.fontFamily : "sans-serif"
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+              }
+              Ui.ToggleSwitch {
+                checked: root.stayOpenOnClose
+                cursorRing: false
+                onToggled: root.send({ cmd: "set_stay_open_on_close", value: !root.stayOpenOnClose })
               }
             }
           }
@@ -580,7 +655,17 @@ Ui.Panel {
             }
 
             // Ready to Start Queue
-            Ui.PanelSectionHeader { text: root.t("readyToStart", [root.pairs.length]) }
+            RowLayout {
+              width: parent.width
+              Ui.PanelSectionHeader {
+                Layout.fillWidth: true
+                text: root.t("readyToStart", [root.pairs.length])
+              }
+              Ui.Button {
+                text: root.queueSortByApp ? root.t("sortByApp") : root.t("sortByWs")
+                onClicked: root.queueSortByApp = !root.queueSortByApp
+              }
+            }
 
             Text {
               width: parent.width
@@ -593,7 +678,7 @@ Ui.Panel {
             }
 
             Repeater {
-              model: root.pairs
+              model: root.sortedPairs
               delegate: Rectangle {
                 required property var modelData
                 width: parent.width
@@ -676,9 +761,124 @@ Ui.Panel {
               }
             }
 
+            // Open Apps Dropdown
+            Rectangle {
+              width: parent.width
+              height: openAppsCol.implicitHeight + Style.space(16)
+              radius: root.corners.small
+              visible: root.openAppsDropdown
+              color: root.fill
+              border.width: 1
+              border.color: root.track
+
+              Column {
+                id: openAppsCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: Style.space(8)
+                spacing: Style.space(6)
+
+                RowLayout {
+                  width: parent.width
+                  Text {
+                    Layout.fillWidth: true
+                    text: root.t("openAppsCount", [root.openApps.length])
+                    color: root.fg
+                    font.pixelSize: Style.font.caption
+                    font.bold: true
+                    textFormat: Text.PlainText
+                  }
+                  Ui.Button {
+                    text: root.t("closeAllCount", [root.openApps.length])
+                    enabled: root.openApps.length > 0
+                    onClicked: {
+                      root.send({ cmd: "close_all_apps" })
+                      root.openAppsDropdown = false
+                      if (!root.stayOpenOnClose) root.close()
+                    }
+                  }
+                }
+
+                Text {
+                  width: parent.width
+                  visible: root.openApps.length === 0
+                  text: root.t("noOpenApps")
+                  color: root.dim
+                  font.pixelSize: Style.font.caption
+                  textFormat: Text.PlainText
+                }
+
+                Flickable {
+                  width: parent.width
+                  height: Math.min(openAppsList.implicitHeight, Style.space(140))
+                  contentHeight: openAppsList.implicitHeight
+                  clip: true
+                  visible: root.openApps.length > 0
+                  boundsBehavior: Flickable.StopAtBounds
+
+                  Column {
+                    id: openAppsList
+                    width: parent.width
+                    spacing: Style.space(4)
+                    Repeater {
+                      model: root.openApps
+                      delegate: Rectangle {
+                        required property var modelData
+                        width: parent.width
+                        height: Style.space(28)
+                        radius: root.corners.small
+                        color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.05)
+                        Row {
+                          anchors.fill: parent
+                          anchors.leftMargin: Style.space(6)
+                          anchors.rightMargin: Style.space(4)
+                          spacing: Style.space(6)
+                          Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: (modelData.workspace || "") !== ""
+                            width: openWsTag.implicitWidth + Style.space(8)
+                            height: Style.space(18)
+                            radius: Style.space(4)
+                            color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.18)
+                            Text {
+                              id: openWsTag
+                              anchors.centerIn: parent
+                              text: "WS " + (modelData.workspace || "")
+                              color: Commons.Color.accent
+                              font.pixelSize: Style.font.caption
+                              font.bold: true
+                              textFormat: Text.PlainText
+                            }
+                          }
+                          Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: (modelData.app_name || "") + (modelData.title && modelData.title !== modelData.app_name ? " — " + modelData.title : "")
+                            color: root.fg
+                            font.pixelSize: Style.font.caption
+                            width: parent.width - (openWsTag.visible ? openWsTag.implicitWidth + Style.space(16) : 0) - Style.space(34)
+                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
+                          }
+                          Ui.Button {
+                            anchors.verticalCenter: parent.verticalCenter
+                            iconText: "󰅖"
+                            onClicked: {
+                              root.send({ cmd: "close_one_app", id: modelData.id })
+                              if (!root.stayOpenOnClose) root.close()
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
             Ui.PanelSeparator { width: parent.width }
 
-            // Action Row: Clear All, Close Open Apps & Start All
+            // Action Row: Clear All, Open Apps Dropdown & Start All
             RowLayout {
               width: parent.width
               spacing: Style.space(8)
@@ -694,9 +894,12 @@ Ui.Panel {
               }
               Item { Layout.fillWidth: true }
               Ui.Button {
-                iconText: "󰅙"
-                text: root.t("closeOpenApps")
-                onClicked: root.send({ cmd: "close_all_apps" })
+                iconText: root.openAppsDropdown ? "󰅃" : "󰅀"
+                text: root.t("openAppsCount", [root.openApps.length])
+                onClicked: {
+                  root.openAppsDropdown = !root.openAppsDropdown
+                  if (root.openAppsDropdown) root.send({ cmd: "refresh_open_apps" })
+                }
               }
               Ui.Button {
                 iconText: "󰐊"
@@ -707,6 +910,7 @@ Ui.Panel {
                   root.launchedFlash = true
                   flashTimer.restart()
                   root.send({ cmd: "start_all" })
+                  if (!root.stayOpenOnStart) root.close()
                 }
               }
             }
