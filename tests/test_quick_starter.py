@@ -227,6 +227,24 @@ class QuickStarterTests(unittest.TestCase):
             c2 = qs.handle_command({"cmd": "toggle_stay_open_on_close"}, c1["store"], store_file=store_file)
             self.assertFalse(c2["store"]["stay_open_on_close"])
 
+            s1 = qs.handle_command({"cmd": "toggle_skip_running_on_start"}, c2["store"], store_file=store_file)
+            self.assertFalse(s1["store"]["skip_running_on_start"])
+            s2 = qs.handle_command({"cmd": "toggle_skip_running_on_start"}, s1["store"], store_file=store_file)
+            self.assertTrue(s2["store"]["skip_running_on_start"])
+
+    def test_is_pair_running_on_workspace(self):
+        pair = {"workspace": "1", "app_name": "Steam", "exec": "/usr/bin/steam"}
+        self.assertFalse(
+            qs.is_pair_running_on_workspace(
+                pair, [{"workspace": "4", "app_name": "steam", "title": "Steam"}]
+            )
+        )
+        self.assertTrue(
+            qs.is_pair_running_on_workspace(
+                pair, [{"workspace": "1", "app_name": "steam", "title": "Steam"}]
+            )
+        )
+
     def test_close_open_app_rejects_invalid_address(self):
         self.assertFalse(qs.close_open_app("0x123; rm -rf /"))
         self.assertFalse(qs.close_open_app("$(whoami)"))

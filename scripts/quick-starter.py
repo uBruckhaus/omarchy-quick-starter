@@ -266,6 +266,7 @@ def _default_store() -> dict:
         "custom_workspaces": [],
         "stay_open_on_start": True,
         "stay_open_on_close": True,
+        "skip_running_on_start": True,
         "next_pair_id": 1,
     }
 
@@ -300,6 +301,7 @@ def load_store_checked(store_file: Path = STORE_FILE) -> tuple[dict, str | None]
     data.setdefault("custom_workspaces", [])
     data.setdefault("stay_open_on_start", True)
     data.setdefault("stay_open_on_close", True)
+    data.setdefault("skip_running_on_start", True)
     data.setdefault("next_pair_id", 1)
     return data, None
 
@@ -521,6 +523,38 @@ def close_all_open_apps() -> int:
     return closed
 
 
+def is_pair_running_on_workspace(pair: dict, open_apps: list[dict]) -> bool:
+    """Return True if an open window already matches `pair` on its target workspace."""
+    target_ws = str(pair.get("workspace") or "").strip().lower()
+    app_name = str(pair.get("app_name") or "").strip().lower()
+    exec_cmd = str(pair.get("exec") or "")
+    try:
+        tokens = shlex.split(exec_cmd)
+    except ValueError:
+        tokens = exec_cmd.split()
+    bin_name = ""
+    app_id = ""
+    for tok in tokens:
+        if tok.startswith("--app-id="):
+            app_id = tok.split("=", 1)[1].strip("\"'").lower()
+        elif not bin_name and tok not in ("env", "/usr/bin/env") and not tok.startswith("-") and "=" not in tok:
+            bin_name = Path(tok).name.lower()
+    bin_base = bin_name.removesuffix("-stable").removesuffix("-bin")
+
+    for w in open_apps:
+        if str(w.get("workspace") or "").strip().lower() != target_ws:
+            continue
+        wa = str(w.get("app_name") or "").strip().lower()
+        wt = str(w.get("title") or "").strip().lower()
+        if (
+            (app_id and (app_id in wa or app_id in wt))
+            or (bin_base and (wa == bin_name or wa == bin_base or bin_base in wa))
+            or (app_name and (wa == app_name or wt == app_name or app_name in wt))
+        ):
+            return True
+    return False
+
+
 def launch_pair(ws: str, exec_cmd: str) -> bool:
     vws = valid_workspace(ws)
     if not vws or any(ord(c) < 32 for c in exec_cmd):
@@ -677,10 +711,17 @@ def handle_command(cmd: dict, store: dict, store_file: Path = STORE_FILE) -> dic
     elif action == "toggle_stay_open_on_close":
         store["stay_open_on_close"] = not bool(store.get("stay_open_on_close", True))
         saved = save_store(store, store_file)
+    elif action == "toggle_skip_running_on_start":
+        store["skip_running_on_start"] = not bool(store.get("skip_running_on_start", True))
+        saved = save_store(store, store_file)
     elif action == "start_all":
         cfg = active_config(store)
+        skip_running = bool(store.get("skip_running_on_start", True))
+        open_apps = list_open_apps() if skip_running else []
         launched = 0
         for p in cfg.get("pairs", []):
+            if skip_running and is_pair_running_on_workspace(p, open_apps):
+                continue
             if launch_pair(str(p.get("workspace", "")), str(p.get("exec", ""))):
                 launched += 1
         return {

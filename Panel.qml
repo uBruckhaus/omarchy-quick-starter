@@ -39,6 +39,7 @@ Ui.Panel {
   readonly property var openApps: snapshot.open_apps || []
   readonly property bool stayOpenOnStart: store.stay_open_on_start !== false
   readonly property bool stayOpenOnClose: store.stay_open_on_close !== false
+  readonly property bool skipRunningOnStart: store.skip_running_on_start !== false
   readonly property var sortedPairs: {
     var list = pairs.slice()
     list.sort(function(a, b) {
@@ -324,6 +325,26 @@ Ui.Panel {
                 checked: root.stayOpenOnClose
                 cursorRing: false
                 onToggled: root.send({ cmd: "toggle_stay_open_on_close" })
+              }
+            }
+
+            Row {
+              width: parent.width
+              spacing: Style.space(10)
+              Text {
+                width: Style.space(130)
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.t("skipRunningOnStart")
+                color: root.dim
+                font.family: root.bar ? root.bar.fontFamily : "sans-serif"
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+              }
+              Ui.ToggleSwitch {
+                checked: root.skipRunningOnStart
+                cursorRing: false
+                onToggled: root.send({ cmd: "toggle_skip_running_on_start" })
               }
             }
           }
