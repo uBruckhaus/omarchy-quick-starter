@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -267,16 +268,24 @@ def _default_store() -> dict:
     }
 
 
-def load_store(store_file: Path = STORE_FILE) -> dict:
+def load_store_checked(store_file: Path = STORE_FILE) -> tuple[dict, str | None]:
+    """Load the preset store, distinguishing missing files from unreadable/oversized/corrupt ones."""
+    try:
+        os.lstat(store_file)
+    except FileNotFoundError:
+        return _default_store(), None
+    except OSError:
+        return _default_store(), "store_unreadable"
+
     raw = _read_regular_limited(store_file, limit=MAX_STORE_BYTES, require_owner=True)
     if raw is None:
-        return _default_store()
+        return _default_store(), "store_unreadable"
     try:
         data = json.loads(raw)
         if not isinstance(data, dict):
-            return _default_store()
+            return _default_store(), "store_unreadable"
     except json.JSONDecodeError:
-        return _default_store()
+        return _default_store(), "store_unreadable"
 
     configs = data.get("configs")
     if not isinstance(configs, list) or not configs:
@@ -288,6 +297,11 @@ def load_store(store_file: Path = STORE_FILE) -> dict:
     data.setdefault("autostart_config_id", None)
     data.setdefault("custom_workspaces", [])
     data.setdefault("next_pair_id", 1)
+    return data, None
+
+
+def load_store(store_file: Path = STORE_FILE) -> dict:
+    data, _ = load_store_checked(store_file)
     return data
 
 
@@ -334,6 +348,9 @@ def _atomic_write_owned(target: Path, payload: str, prefix: str) -> bool:
 
 
 def save_store(data: dict, store_file: Path = STORE_FILE) -> bool:
+    payload = json.dumps(data, indent=2)
+    if len(payload.encode("utf-8")) > MAX_STORE_BYTES:
+        return False
     try:
         lst = os.lstat(store_file)
         if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode) or lst.st_uid != os.getuid():
@@ -344,7 +361,6 @@ def save_store(data: dict, store_file: Path = STORE_FILE) -> bool:
         pass
     except OSError:
         return False
-    payload = json.dumps(data, indent=2)
     return _atomic_write_owned(store_file, payload, prefix=".configs.")
 
 
@@ -476,7 +492,7 @@ def active_config(store: dict) -> dict:
     return store["configs"][0]
 
 
-def handle_command(cmd: dict, store: dict) -> dict:
+def handle_command(cmd: dict, store: dict, store_file: Path = STORE_FILE) -> dict:
     action = cmd.get("cmd")
     if action == "snapshot":
         return {
@@ -485,15 +501,16 @@ def handle_command(cmd: dict, store: dict) -> dict:
             "workspaces": list_workspaces(store.get("custom_workspaces", [])),
             "apps": discover_apps(),
         }
+    before = copy.deepcopy(store)
     saved = True
     if action == "dismiss_welcome":
         store["seen_welcome"] = True
-        saved = save_store(store)
+        saved = save_store(store, store_file)
     elif action == "select_config":
         cid = str(cmd.get("id") or "")
         if any(c.get("id") == cid for c in store["configs"]):
             store["active_config_id"] = cid
-            saved = save_store(store)
+            saved = save_store(store, store_file)
     elif action == "create_config":
         name = str(cmd.get("name") or "").strip()[:60]
         if name and not any(ord(c) < 32 for c in name):
@@ -505,12 +522,12 @@ def handle_command(cmd: dict, store: dict) -> dict:
                 n += 1
             store["configs"].append({"id": cid, "name": name, "pairs": []})
             store["active_config_id"] = cid
-            saved = save_store(store)
+            saved = save_store(store, store_file)
     elif action == "rename_config":
         name = str(cmd.get("name") or "").strip()[:60]
         if name and not any(ord(c) < 32 for c in name):
             active_config(store)["name"] = name
-            saved = save_store(store)
+            saved = save_store(store, store_file)
     elif action == "delete_config":
         if len(store["configs"]) > 1:
             aid = store["active_config_id"]
@@ -519,7 +536,7 @@ def handle_command(cmd: dict, store: dict) -> dict:
                 if sync_autostart(None):
                     store["autostart_config_id"] = None
             store["active_config_id"] = store["configs"][0]["id"]
-            saved = save_store(store)
+            saved = save_store(store, store_file)
     elif action == "toggle_autostart":
         aid = store["active_config_id"]
         if store.get("autostart_config_id") == aid:
@@ -528,14 +545,14 @@ def handle_command(cmd: dict, store: dict) -> dict:
         else:
             if sync_autostart(aid):
                 store["autostart_config_id"] = aid
-        saved = save_store(store)
+        saved = save_store(store, store_file)
     elif action == "add_workspace":
         vws = valid_workspace(str(cmd.get("workspace") or ""))
         if vws:
             custom = store.setdefault("custom_workspaces", [])
             if not any(w.lower() == vws.lower() for w in custom):
                 custom.append(vws)
-            saved = save_store(store)
+            saved = save_store(store, store_file)
     elif action == "add_pair":
         vws = valid_workspace(str(cmd.get("workspace") or ""))
         app_name = str(cmd.get("app_name") or "").strip()[:80]
@@ -552,20 +569,20 @@ def handle_command(cmd: dict, store: dict) -> dict:
                     "icon": str(cmd.get("icon") or "")[:120],
                 }
             )
-            saved = save_store(store)
+            saved = save_store(store, store_file)
     elif action == "remove_pair":
         pid = cmd.get("id")
         cfg = active_config(store)
         cfg["pairs"] = [p for p in cfg["pairs"] if p.get("id") != pid]
-        saved = save_store(store)
+        saved = save_store(store, store_file)
     elif action == "clear_all":
         active_config(store)["pairs"] = []
-        saved = save_store(store)
+        saved = save_store(store, store_file)
     elif action == "restore_pairs":
         pairs = cmd.get("pairs")
         if isinstance(pairs, list):
             active_config(store)["pairs"] = pairs[:100]
-            saved = save_store(store)
+            saved = save_store(store, store_file)
     elif action == "start_all":
         cfg = active_config(store)
         launched = 0
@@ -587,9 +604,20 @@ def handle_command(cmd: dict, store: dict) -> dict:
             "workspaces": list_workspaces(store.get("custom_workspaces", [])),
         }
 
+    if not saved:
+        store.clear()
+        store.update(before)
+        return {
+            "ok": False,
+            "saved": False,
+            "error": "save_rejected",
+            "store": store,
+            "workspaces": list_workspaces(store.get("custom_workspaces", [])),
+        }
+
     return {
         "ok": True,
-        "saved": saved,
+        "saved": True,
         "store": store,
         "workspaces": list_workspaces(store.get("custom_workspaces", [])),
     }
@@ -597,8 +625,10 @@ def handle_command(cmd: dict, store: dict) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    store = load_store()
+    store, store_err = load_store_checked()
     if len(args) >= 2 and args[0] == "--start-config":
+        if store_err:
+            return 1
         cid = args[1]
         for cfg in store["configs"]:
             if cfg.get("id") == cid:
@@ -607,9 +637,15 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
         return 0
     if args == ["--snapshot"]:
+        if store_err:
+            print(json.dumps({"ok": False, "error": store_err}))
+            return 1
         print(json.dumps(handle_command({"cmd": "snapshot"}, store)))
         return 0
     if len(args) >= 2 and args[0] == "--json":
+        if store_err:
+            print(json.dumps({"ok": False, "saved": False, "error": store_err}))
+            return 1
         try:
             cmd = json.loads(args[1])
         except json.JSONDecodeError:
@@ -618,8 +654,12 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(cmd, dict):
             print(json.dumps({"ok": False, "error": "invalid_command"}))
             return 1
-        print(json.dumps(handle_command(cmd, store)))
-        return 0
+        resp = handle_command(cmd, store)
+        print(json.dumps(resp))
+        return 0 if resp.get("ok") else 1
+    if store_err:
+        print(json.dumps({"ok": False, "error": store_err}))
+        return 1
     print(json.dumps(handle_command({"cmd": "snapshot"}, store)))
     return 0
 

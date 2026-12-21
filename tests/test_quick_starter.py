@@ -138,6 +138,33 @@ class QuickStarterTests(unittest.TestCase):
             huge.write_text("{" + (" " * (qs.MAX_STORE_BYTES + 100)) + "}")
             self.assertFalse(qs.save_store(qs._default_store(), huge))
             self.assertGreater(huge.stat().st_size, qs.MAX_STORE_BYTES)
+            _, err = qs.load_store_checked(huge)
+            self.assertEqual(err, "store_unreadable")
+
+            # Serialized replacement exceeding MAX_STORE_BYTES must be rejected before write,
+            # leaving the previous valid store intact and reporting save_rejected.
+            valid_store_path = base / "valid.json"
+            initial = qs._default_store()
+            self.assertTrue(qs.save_store(initial, valid_store_path))
+            before_bytes = valid_store_path.read_bytes()
+
+            oversized = qs._default_store()
+            oversized["configs"][0]["pairs"] = [
+                {"id": i, "workspace": "1", "app_name": "A" * 80, "exec": "x" * 280, "icon": "i" * 100}
+                for i in range(600)
+            ]
+            self.assertFalse(qs.save_store(oversized, valid_store_path))
+            self.assertEqual(valid_store_path.read_bytes(), before_bytes)
+
+            resp = qs.handle_command(
+                {"cmd": "add_pair", "workspace": "1", "app_name": "App", "exec": "kitty"},
+                oversized,
+                store_file=valid_store_path,
+            )
+            self.assertFalse(resp["ok"])
+            self.assertFalse(resp["saved"])
+            self.assertEqual(resp["error"], "save_rejected")
+            self.assertEqual(valid_store_path.read_bytes(), before_bytes)
 
     def test_close_all_open_apps_filters_addresses_and_self(self):
         fake_clients = (
