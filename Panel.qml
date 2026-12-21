@@ -76,12 +76,15 @@ Ui.Panel {
     { value: "square", label: root.t("cornersSquare") }
   ]
 
+  PopupGlass { inside: keyCatcher; active: root.opened }
+
   Ui.KeyboardPanel {
     id: kpanel
     panel: root
     contentWidth: fittedContentWidth(Style.space(520))
 
     Ui.PanelKeyCatcher {
+      id: keyCatcher
       anchors.fill: parent
       blocked: wsInput.activeFocus || searchInput.activeFocus || configInput.activeFocus
       onCloseRequested: {
@@ -596,7 +599,7 @@ Ui.Panel {
                 width: parent.width
                 height: Style.space(32)
                 radius: root.corners.small
-                color: root.launchedFlash ? Qt.rgba(0.20, 0.78, 0.45, 0.18) : root.fill
+                color: root.launchedFlash ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.22) : root.fill
                 border.width: 1
                 border.color: root.track
                 Behavior on color { ColorAnimation { duration: 250 } }
@@ -675,8 +678,8 @@ Ui.Panel {
 
             Ui.PanelSeparator { width: parent.width }
 
-            // Action Row: Clear All & Start All
-            Row {
+            // Action Row: Clear All, Close Open Apps & Start All
+            RowLayout {
               width: parent.width
               spacing: Style.space(8)
               Ui.Button {
@@ -689,7 +692,12 @@ Ui.Panel {
                   root.send({ cmd: "clear_all" })
                 }
               }
-              Item { width: Math.max(0, parent.width - Style.space(230)); height: 1 }
+              Item { Layout.fillWidth: true }
+              Ui.Button {
+                iconText: "󰅙"
+                text: root.t("closeOpenApps")
+                onClicked: root.send({ cmd: "close_all_apps" })
+              }
               Ui.Button {
                 iconText: "󰐊"
                 text: root.pairs.length > 0 ? root.t("startAllCount", [root.pairs.length]) : root.t("startAll")

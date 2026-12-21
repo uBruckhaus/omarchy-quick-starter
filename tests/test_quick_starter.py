@@ -1,13 +1,20 @@
 import importlib.util
+import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "quick-starter.py"
 SPEC = importlib.util.spec_from_file_location("quick_starter", SCRIPT)
 qs = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 SPEC.loader.exec_module(qs)
+
+
+def _open_fd_count() -> int:
+    return len(os.listdir("/proc/self/fd"))
 
 
 class QuickStarterTests(unittest.TestCase):
@@ -24,7 +31,7 @@ class QuickStarterTests(unittest.TestCase):
         self.assertIsNone(qs.valid_workspace("ws\nnewline"))
         self.assertIsNone(qs.valid_workspace(""))
 
-    def test_desktop_parser_rejects_symlinks_control_chars_and_oversized(self):
+    def test_desktop_parser_rejects_symlinks_fifo_control_chars_and_oversized_without_fd_leak(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             good = p / "good.desktop"
@@ -33,9 +40,16 @@ class QuickStarterTests(unittest.TestCase):
             self.assertIsNotNone(parsed)
             self.assertEqual(parsed["exec"], "kitty")
 
+            before_fds = _open_fd_count()
+
             sym = p / "sym.desktop"
             sym.symlink_to(good)
             self.assertIsNone(qs.parse_desktop_file(sym, "sym.desktop"))
+
+            fifo = p / "pipe.desktop"
+            os.mkfifo(fifo)
+            # Must not block on a FIFO with no writer and must not leak an fd.
+            self.assertIsNone(qs.parse_desktop_file(fifo, "pipe.desktop"))
 
             ctrl = p / "ctrl.desktop"
             ctrl.write_text("[Desktop Entry]\nType=Application\nName=Bad\x07\nExec=kitty\n")
@@ -45,16 +59,115 @@ class QuickStarterTests(unittest.TestCase):
             huge.write_text("[Desktop Entry]\nType=Application\nName=Big\nExec=kitty\n" + ("#" * 70000))
             self.assertIsNone(qs.parse_desktop_file(huge, "huge.desktop"))
 
-    def test_autostart_file_lifecycle(self):
+            self.assertEqual(_open_fd_count(), before_fds)
+
+    def test_autostart_file_lifecycle_and_ownership_checks(self):
         with tempfile.TemporaryDirectory() as tmp:
             auto = Path(tmp) / "autostart" / "test.desktop"
-            qs.sync_autostart("morning-work", auto)
+            self.assertTrue(qs.sync_autostart("morning-work", auto))
             self.assertTrue(auto.exists())
+            mode = stat.S_IMODE(os.lstat(auto).st_mode)
+            self.assertEqual(mode, 0o600)
             text = auto.read_text()
+            self.assertIn(qs.AUTOSTART_MARKER, text)
             self.assertIn("--start-config morning-work", text)
 
-            qs.sync_autostart(None, auto)
+            # Updating our own entry succeeds
+            self.assertTrue(qs.sync_autostart("gaming", auto))
+            self.assertIn("--start-config gaming", auto.read_text())
+
+            # Removing our own entry succeeds
+            self.assertTrue(qs.sync_autostart(None, auto))
             self.assertFalse(auto.exists())
+
+    def test_autostart_refuses_symlink_and_foreign_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            autostart_dir = base / "autostart"
+            autostart_dir.mkdir(mode=0o700)
+
+            # 1. Pre-existing symlink must never be followed or deleted
+            victim = base / "victim.txt"
+            victim.write_text("DO NOT TOUCH")
+            sym = autostart_dir / "link.desktop"
+            sym.symlink_to(victim)
+
+            self.assertFalse(qs.sync_autostart("morning-work", sym))
+            self.assertEqual(victim.read_text(), "DO NOT TOUCH")
+            self.assertTrue(sym.is_symlink())
+            self.assertFalse(qs.sync_autostart(None, sym))
+            self.assertTrue(sym.is_symlink())
+            self.assertEqual(victim.read_text(), "DO NOT TOUCH")
+
+            # 2. Pre-existing unrelated regular file must never be overwritten or deleted
+            foreign = autostart_dir / "foreign.desktop"
+            foreign.write_text("[Desktop Entry]\nType=Application\nName=Other\nExec=other\n")
+            self.assertFalse(qs.sync_autostart("morning-work", foreign))
+            self.assertIn("Name=Other", foreign.read_text())
+            self.assertFalse(qs.sync_autostart(None, foreign))
+            self.assertTrue(foreign.exists())
+
+            # 3. Unmarked v0.1.0 legacy plugin entry is recognized as owned (upgrade path)
+            legacy = autostart_dir / "legacy.desktop"
+            legacy.write_text(
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Name=Omarchy Quick Starter (Auto-launch)\n"
+                "Exec=python3 /tmp/scripts/quick-starter.py --start-config work\n"
+            )
+            self.assertTrue(qs.sync_autostart("gaming", legacy))
+            self.assertIn(qs.AUTOSTART_MARKER, legacy.read_text())
+            self.assertIn("--start-config gaming", legacy.read_text())
+            # Invalid config_id must return False and NOT delete an owned entry
+            self.assertFalse(qs.sync_autostart("Invalid Name!", legacy))
+            self.assertTrue(legacy.exists())
+            self.assertTrue(qs.sync_autostart(None, legacy))
+            self.assertFalse(legacy.exists())
+
+    def test_store_refuses_symlink_and_preserves_oversized(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target = base / "real.json"
+            target.write_text('{"keep": true}')
+            sym = base / "configs.json"
+            sym.symlink_to(target)
+            self.assertFalse(qs.save_store(qs._default_store(), sym))
+            self.assertEqual(target.read_text(), '{"keep": true}')
+
+            huge = base / "huge.json"
+            huge.write_text("{" + (" " * (qs.MAX_STORE_BYTES + 100)) + "}")
+            self.assertFalse(qs.save_store(qs._default_store(), huge))
+            self.assertGreater(huge.stat().st_size, qs.MAX_STORE_BYTES)
+
+    def test_close_all_open_apps_filters_addresses_and_self(self):
+        fake_clients = (
+            '[{"address":"0x1234abcd","class":"firefox"},'
+            '{"address":"bad;rm -rf","class":"kitty"},'
+            '{"address":"0xdeadbeef","class":"maprisma-quick-starter"}]'
+        )
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            if argv[:2] == ["hyprctl", "clients"]:
+                return mock.Mock(returncode=0, stdout=fake_clients)
+            return mock.Mock(returncode=0, stdout="")
+
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "sig"}):
+            with mock.patch.object(qs.subprocess, "run", side_effect=fake_run):
+                closed = qs.close_all_open_apps()
+                resp = qs.handle_command({"cmd": "close_all_apps"}, qs._default_store())
+
+        self.assertEqual(closed, 1)
+        self.assertIn("workspaces", resp)
+        self.assertTrue(len(resp["workspaces"]) >= 6)
+        self.assertEqual(
+            calls[:2],
+            [
+                ["hyprctl", "clients", "-j"],
+                ["hyprctl", "dispatch", "closewindow", "address:0x1234abcd"],
+            ],
+        )
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -16,10 +17,14 @@ STORE_DIR = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share"
 STORE_FILE = STORE_DIR / "configs.json"
 AUTOSTART_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "autostart"
 AUTOSTART_FILE = AUTOSTART_DIR / "ubruckhaus.quick-starter-autolaunch.desktop"
+AUTOSTART_MARKER = "# Managed by ubruckhaus.quick-starter"
 
 MAX_DESKTOP_BYTES = 64 * 1024
+MAX_STORE_BYTES = 256 * 1024
+MAX_AUTOSTART_BYTES = 8 * 1024
 WS_RE = re.compile(r"^[A-Za-z0-9 _-]{1,32}$")
 ID_RE = re.compile(r"^[a-z0-9-]{1,64}$")
+ADDR_RE = re.compile(r"^0x[0-9a-fA-F]{1,20}$")
 FIELD_CODE_RE = re.compile(r"%[a-zA-Z]")
 
 
@@ -39,23 +44,97 @@ def valid_workspace(ws: str) -> str | None:
     return cleaned
 
 
-def _read_regular_limited(path: Path, limit: int = MAX_DESKTOP_BYTES) -> str | None:
+def _read_regular_limited(
+    path: Path,
+    limit: int = MAX_DESKTOP_BYTES,
+    require_owner: bool = False,
+) -> str | None:
+    """Open a regular file non-blockingly without following symlinks, read bounded bytes, and always close."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, flags)
     except OSError:
         return None
     try:
         st = os.fstat(fd)
-        if not os.path.stat.S_ISREG(st.st_mode) or st.st_size > limit:
+        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
             return None
-        with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as fh:
-            return fh.read(limit + 1)
+        if require_owner and st.st_uid != os.getuid():
+            return None
+        chunks: list[bytes] = []
+        remaining = limit + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(8192, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b"".join(chunks)
+        if len(raw) > limit:
+            return None
+        return raw.decode("utf-8", errors="replace")
     except OSError:
         return None
+    finally:
+        os.close(fd)
+
+
+def _ensure_private_owned_dir(directory: Path, mode: int = 0o700) -> bool:
+    """Create directory if missing, or verify existing directory is not a symlink and is owned by current user."""
+    try:
+        st = os.lstat(directory)
+    except FileNotFoundError:
+        try:
+            directory.mkdir(parents=True, exist_ok=True, mode=mode)
+            st = os.lstat(directory)
+        except OSError:
+            return False
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        return False
+    if st.st_uid != os.getuid():
+        return False
+    if stat.S_IMODE(st.st_mode) & 0o022:
+        return False
+    return True
+
+
+def _is_legacy_plugin_autostart(raw: str) -> bool:
+    """Recognize a v0.1.0 Quick Starter autostart entry written before AUTOSTART_MARKER existed."""
+    has_name = False
+    has_exec = False
+    for line in raw.splitlines():
+        s = line.strip()
+        if s == "Name=Omarchy Quick Starter (Auto-launch)":
+            has_name = True
+        elif s.startswith("Exec=") and "quick-starter.py" in s and "--start-config " in s:
+            has_exec = True
+    return has_name and has_exec
+
+
+def _inspect_autostart_entry(path: Path) -> str:
+    """Return 'missing', 'owned', or 'foreign' for an autostart entry without following symlinks or blocking."""
+    try:
+        lst = os.lstat(path)
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "foreign"
+    if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
+        return "foreign"
+    if lst.st_uid != os.getuid():
+        return "foreign"
+    raw = _read_regular_limited(path, limit=MAX_AUTOSTART_BYTES, require_owner=True)
+    if raw is None:
+        return "foreign"
+    if AUTOSTART_MARKER in raw.splitlines() or _is_legacy_plugin_autostart(raw):
+        return "owned"
+    return "foreign"
 
 
 def parse_desktop_file(path: Path, desktop_id: str) -> dict | None:
-    raw = _read_regular_limited(path)
+    raw = _read_regular_limited(path, limit=MAX_DESKTOP_BYTES)
     if not raw or len(raw) > MAX_DESKTOP_BYTES:
         return None
     in_entry = False
@@ -189,12 +268,14 @@ def _default_store() -> dict:
 
 
 def load_store(store_file: Path = STORE_FILE) -> dict:
+    raw = _read_regular_limited(store_file, limit=MAX_STORE_BYTES, require_owner=True)
+    if raw is None:
+        return _default_store()
     try:
-        raw = store_file.read_text(encoding="utf-8")
         data = json.loads(raw)
         if not isinstance(data, dict):
             return _default_store()
-    except (OSError, json.JSONDecodeError):
+    except json.JSONDecodeError:
         return _default_store()
 
     configs = data.get("configs")
@@ -210,18 +291,41 @@ def load_store(store_file: Path = STORE_FILE) -> dict:
     return data
 
 
-def save_store(data: dict, store_file: Path = STORE_FILE) -> None:
-    store_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    payload = json.dumps(data, indent=2)
-    fd, tmp_name = tempfile.mkstemp(dir=store_file.parent, prefix=".configs.", suffix=".tmp")
+def _atomic_write_owned(target: Path, payload: str, prefix: str) -> bool:
+    if not _ensure_private_owned_dir(target.parent, mode=0o700):
+        return False
     try:
-        os.chmod(tmp_name, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=prefix, suffix=".tmp")
+    except OSError:
+        return False
+    fd_owned = True
+    try:
+        os.fchmod(fd, 0o600)
+        fh = os.fdopen(fd, "w", encoding="utf-8")
+        fd_owned = False
+        with fh:
             fh.write(payload)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp_name, store_file)
+        os.replace(tmp_name, target)
+        return True
+    except OSError:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        return False
     except BaseException:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             os.unlink(tmp_name)
         except OSError:
@@ -229,12 +333,35 @@ def save_store(data: dict, store_file: Path = STORE_FILE) -> None:
         raise
 
 
-def sync_autostart(config_id: str | None, autostart_file: Path = AUTOSTART_FILE) -> None:
-    if config_id and ID_RE.match(config_id):
-        autostart_file.parent.mkdir(parents=True, exist_ok=True)
+def save_store(data: dict, store_file: Path = STORE_FILE) -> bool:
+    try:
+        lst = os.lstat(store_file)
+        if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode) or lst.st_uid != os.getuid():
+            return False
+        if lst.st_size > MAX_STORE_BYTES:
+            return False
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    payload = json.dumps(data, indent=2)
+    return _atomic_write_owned(store_file, payload, prefix=".configs.")
+
+
+def sync_autostart(config_id: str | None, autostart_file: Path = AUTOSTART_FILE) -> bool:
+    """Create, update, or remove only a verified plugin-owned autostart entry atomically."""
+    if config_id is not None:
+        if not ID_RE.match(config_id):
+            return False
+        if not _ensure_private_owned_dir(autostart_file.parent, mode=0o700):
+            return False
+        state = _inspect_autostart_entry(autostart_file)
+        if state == "foreign":
+            return False
         script_path = Path(__file__).resolve()
         content = (
             "[Desktop Entry]\n"
+            f"{AUTOSTART_MARKER}\n"
             "Type=Application\n"
             "Name=Omarchy Quick Starter (Auto-launch)\n"
             f"Exec=python3 {shlex.quote(str(script_path))} --start-config {config_id}\n"
@@ -243,12 +370,65 @@ def sync_autostart(config_id: str | None, autostart_file: Path = AUTOSTART_FILE)
             "X-GNOME-Autostart-Delay=2\n"
             "OnlyShowIn=Hyprland;\n"
         )
-        autostart_file.write_text(content, encoding="utf-8")
-    else:
+        return _atomic_write_owned(autostart_file, content, prefix=".ubruckhaus.quick-starter.")
+
+    state = _inspect_autostart_entry(autostart_file)
+    if state == "missing":
+        return True
+    if state != "owned":
+        return False
+    try:
+        autostart_file.unlink()
+        return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def close_all_open_apps() -> int:
+    """Gracefully close all open Hyprland client windows across workspaces."""
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return 0
+    try:
+        out = subprocess.run(
+            ["hyprctl", "clients", "-j"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if out.returncode != 0 or not out.stdout:
+            return 0
+        clients = json.loads(out.stdout)
+        if not isinstance(clients, list):
+            return 0
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        return 0
+
+    closed = 0
+    for item in clients:
+        if not isinstance(item, dict):
+            continue
+        addr = str(item.get("address") or "")
+        if not ADDR_RE.match(addr):
+            continue
+        wclass = str(item.get("class") or "").lower()
+        if "quick-starter" in wclass or "cosmicmaprismaquickstarter" in wclass:
+            continue
         try:
-            autostart_file.unlink()
-        except FileNotFoundError:
-            pass
+            res = subprocess.run(
+                ["hyprctl", "dispatch", "closewindow", f"address:{addr}"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+                check=False,
+            )
+            if res.returncode == 0:
+                closed += 1
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return closed
 
 
 def launch_pair(ws: str, exec_cmd: str) -> bool:
@@ -305,14 +485,15 @@ def handle_command(cmd: dict, store: dict) -> dict:
             "workspaces": list_workspaces(store.get("custom_workspaces", [])),
             "apps": discover_apps(),
         }
+    saved = True
     if action == "dismiss_welcome":
         store["seen_welcome"] = True
-        save_store(store)
+        saved = save_store(store)
     elif action == "select_config":
         cid = str(cmd.get("id") or "")
         if any(c.get("id") == cid for c in store["configs"]):
             store["active_config_id"] = cid
-            save_store(store)
+            saved = save_store(store)
     elif action == "create_config":
         name = str(cmd.get("name") or "").strip()[:60]
         if name and not any(ord(c) < 32 for c in name):
@@ -324,37 +505,37 @@ def handle_command(cmd: dict, store: dict) -> dict:
                 n += 1
             store["configs"].append({"id": cid, "name": name, "pairs": []})
             store["active_config_id"] = cid
-            save_store(store)
+            saved = save_store(store)
     elif action == "rename_config":
         name = str(cmd.get("name") or "").strip()[:60]
         if name and not any(ord(c) < 32 for c in name):
             active_config(store)["name"] = name
-            save_store(store)
+            saved = save_store(store)
     elif action == "delete_config":
         if len(store["configs"]) > 1:
             aid = store["active_config_id"]
             store["configs"] = [c for c in store["configs"] if c.get("id") != aid]
             if store.get("autostart_config_id") == aid:
-                store["autostart_config_id"] = None
-                sync_autostart(None)
+                if sync_autostart(None):
+                    store["autostart_config_id"] = None
             store["active_config_id"] = store["configs"][0]["id"]
-            save_store(store)
+            saved = save_store(store)
     elif action == "toggle_autostart":
         aid = store["active_config_id"]
         if store.get("autostart_config_id") == aid:
-            store["autostart_config_id"] = None
-            sync_autostart(None)
+            if sync_autostart(None):
+                store["autostart_config_id"] = None
         else:
-            store["autostart_config_id"] = aid
-            sync_autostart(aid)
-        save_store(store)
+            if sync_autostart(aid):
+                store["autostart_config_id"] = aid
+        saved = save_store(store)
     elif action == "add_workspace":
         vws = valid_workspace(str(cmd.get("workspace") or ""))
         if vws:
             custom = store.setdefault("custom_workspaces", [])
             if not any(w.lower() == vws.lower() for w in custom):
                 custom.append(vws)
-            save_store(store)
+            saved = save_store(store)
     elif action == "add_pair":
         vws = valid_workspace(str(cmd.get("workspace") or ""))
         app_name = str(cmd.get("app_name") or "").strip()[:80]
@@ -371,30 +552,44 @@ def handle_command(cmd: dict, store: dict) -> dict:
                     "icon": str(cmd.get("icon") or "")[:120],
                 }
             )
-            save_store(store)
+            saved = save_store(store)
     elif action == "remove_pair":
         pid = cmd.get("id")
         cfg = active_config(store)
         cfg["pairs"] = [p for p in cfg["pairs"] if p.get("id") != pid]
-        save_store(store)
+        saved = save_store(store)
     elif action == "clear_all":
         active_config(store)["pairs"] = []
-        save_store(store)
+        saved = save_store(store)
     elif action == "restore_pairs":
         pairs = cmd.get("pairs")
         if isinstance(pairs, list):
             active_config(store)["pairs"] = pairs[:100]
-            save_store(store)
+            saved = save_store(store)
     elif action == "start_all":
         cfg = active_config(store)
         launched = 0
         for p in cfg.get("pairs", []):
             if launch_pair(str(p.get("workspace", "")), str(p.get("exec", ""))):
                 launched += 1
-        return {"ok": True, "launched": launched, "store": store}
+        return {
+            "ok": True,
+            "launched": launched,
+            "store": store,
+            "workspaces": list_workspaces(store.get("custom_workspaces", [])),
+        }
+    elif action == "close_all_apps":
+        closed = close_all_open_apps()
+        return {
+            "ok": True,
+            "closed": closed,
+            "store": store,
+            "workspaces": list_workspaces(store.get("custom_workspaces", [])),
+        }
 
     return {
         "ok": True,
+        "saved": saved,
         "store": store,
         "workspaces": list_workspaces(store.get("custom_workspaces", [])),
     }
