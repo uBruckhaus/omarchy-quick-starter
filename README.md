@@ -11,7 +11,7 @@ A friendly, two-column workspace & app quick starter for the Omarchy bar. Design
 - **Named Starter Presets**: Create, switch, rename, and delete named setups (e.g. *Morning Work*, *Coding*, *Gaming*).
 - **Autostart on Reboot**: Toggle reboot/login autostart for your chosen preset (writes an XDG autostart `.desktop` entry).
 - **Clear All (with 5s Undo), Open Apps Dropdown & Start All**: Safely clear your list, inspect and gracefully close all or individual open Hyprland windows across workspaces via **Open Apps (N)**, or launch every paired app directly onto its assigned workspace.
-- **Queue Sorting & Stay-Open Settings**: Sort the **Ready to Start** queue by workspace or app name, and configure whether Quick Starter stays open after starting or closing apps.
+- **Queue Sorting & Stay-Open / Skip-Running Settings**: Sort the **Ready to Start** queue by workspace or app name, configure whether Quick Starter stays open after starting or closing apps, and skip apps already running on their target workspace (enabled by default).
 - **Theme & Glass Reflection**: Follows your active Omarchy theme colors (`Commons.Color`) and optional Theme Manager popup transparency/glass style (`PopupGlass.qml`).
 - **Bar Quick Action**: Left-click the bar chip to open the panel; right-click to immediately run **Start All** for the active preset.
 

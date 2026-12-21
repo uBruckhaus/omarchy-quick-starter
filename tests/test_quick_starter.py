@@ -233,7 +233,7 @@ class QuickStarterTests(unittest.TestCase):
             self.assertTrue(s2["store"]["skip_running_on_start"])
 
     def test_is_pair_running_on_workspace(self):
-        pair = {"workspace": "1", "app_name": "Steam", "exec": "/usr/bin/steam"}
+        pair = {"workspace": "01", "app_name": "Steam", "exec": "/usr/bin/steam"}
         self.assertFalse(
             qs.is_pair_running_on_workspace(
                 pair, [{"workspace": "4", "app_name": "steam", "title": "Steam"}]
@@ -244,6 +244,43 @@ class QuickStarterTests(unittest.TestCase):
                 pair, [{"workspace": "1", "app_name": "steam", "title": "Steam"}]
             )
         )
+        # Negative-match cases: unrelated class/title substring must not skip
+        code_pair = {"workspace": "1", "app_name": "Code", "exec": "/usr/share/code/code --unity-launch"}
+        self.assertFalse(
+            qs.is_pair_running_on_workspace(
+                code_pair, [{"workspace": "1", "app_name": "codeblocks", "title": "Code::Blocks"}]
+            )
+        )
+        settings_pair = {"workspace": "1", "app_name": "Settings", "exec": "gnome-control-center"}
+        self.assertFalse(
+            qs.is_pair_running_on_workspace(
+                settings_pair,
+                [{"workspace": "1", "app_name": "firefox", "title": "Settings — Mozilla Firefox"}],
+            )
+        )
+
+    def test_start_all_respects_skip_running_on_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store_file = Path(tmp) / "configs.json"
+            store = qs.load_store(store_file)
+            store["configs"][0]["pairs"] = [
+                {"id": 1, "workspace": "1", "app_name": "Steam", "exec": "/usr/bin/steam"},
+                {"id": 2, "workspace": "2", "app_name": "Kitty", "exec": "/usr/bin/kitty"},
+            ]
+            open_windows = [{"id": "0x1", "workspace": "1", "app_name": "steam", "title": "Steam"}]
+            with mock.patch.object(qs, "list_open_apps", return_value=open_windows):
+                with mock.patch.object(qs, "launch_pair", return_value=True) as mlaunch:
+                    resp = qs.handle_command({"cmd": "start_all"}, store, store_file=store_file)
+                    self.assertTrue(resp["ok"])
+                    self.assertEqual(resp["launched"], 1)
+                    mlaunch.assert_called_once_with("2", "/usr/bin/kitty")
+
+                store["skip_running_on_start"] = False
+                with mock.patch.object(qs, "launch_pair", return_value=True) as mlaunch:
+                    resp2 = qs.handle_command({"cmd": "start_all"}, store, store_file=store_file)
+                    self.assertTrue(resp2["ok"])
+                    self.assertEqual(resp2["launched"], 2)
+                    self.assertEqual(mlaunch.call_count, 2)
 
     def test_close_open_app_rejects_invalid_address(self):
         self.assertFalse(qs.close_open_app("0x123; rm -rf /"))

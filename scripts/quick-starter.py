@@ -442,18 +442,21 @@ def list_open_apps() -> list[dict]:
         title = str(item.get("title") or wclass or "App")
         ws_obj = item.get("workspace")
         ws = ""
+        ws_name = ""
         if isinstance(ws_obj, dict):
             wid = ws_obj.get("id")
+            ws_name = str(ws_obj.get("name") or "")
             if isinstance(wid, int) and wid > 0:
                 ws = str(wid)
             else:
-                ws = str(ws_obj.get("name") or "")
+                ws = ws_name
         windows.append(
             {
                 "id": addr,
                 "app_name": wclass or title,
                 "title": title,
                 "workspace": ws,
+                "workspace_name": ws_name,
             }
         )
     return windows
@@ -523,9 +526,16 @@ def close_all_open_apps() -> int:
     return closed
 
 
+def _norm_ws(ws: str) -> str:
+    s = ws.strip()
+    if s.isdigit():
+        return str(int(s))
+    return s.lower()
+
+
 def is_pair_running_on_workspace(pair: dict, open_apps: list[dict]) -> bool:
     """Return True if an open window already matches `pair` on its target workspace."""
-    target_ws = str(pair.get("workspace") or "").strip().lower()
+    target_ws = _norm_ws(str(pair.get("workspace") or ""))
     app_name = str(pair.get("app_name") or "").strip().lower()
     exec_cmd = str(pair.get("exec") or "")
     try:
@@ -542,14 +552,16 @@ def is_pair_running_on_workspace(pair: dict, open_apps: list[dict]) -> bool:
     bin_base = bin_name.removesuffix("-stable").removesuffix("-bin")
 
     for w in open_apps:
-        if str(w.get("workspace") or "").strip().lower() != target_ws:
+        win_ws = _norm_ws(str(w.get("workspace") or ""))
+        win_ws_name = _norm_ws(str(w.get("workspace_name") or ""))
+        if target_ws not in (win_ws, win_ws_name):
             continue
         wa = str(w.get("app_name") or "").strip().lower()
         wt = str(w.get("title") or "").strip().lower()
         if (
-            (app_id and (app_id in wa or app_id in wt))
-            or (bin_base and (wa == bin_name or wa == bin_base or bin_base in wa))
-            or (app_name and (wa == app_name or wt == app_name or app_name in wt))
+            (app_id and app_id in wa)
+            or (bin_base and wa in (bin_name, bin_base))
+            or (app_name and (wa == app_name or wt == app_name))
         ):
             return True
     return False
@@ -779,7 +791,11 @@ def main(argv: list[str] | None = None) -> int:
         cid = args[1]
         for cfg in store["configs"]:
             if cfg.get("id") == cid:
+                skip_running = bool(store.get("skip_running_on_start", True))
+                open_apps = list_open_apps() if skip_running else []
                 for p in cfg.get("pairs", []):
+                    if skip_running and is_pair_running_on_workspace(p, open_apps):
+                        continue
                     launch_pair(str(p.get("workspace", "")), str(p.get("exec", "")))
                 return 0
         return 0
