@@ -16,8 +16,7 @@ Ui.BarWidget {
   readonly property string scriptPath: Qt.resolvedUrl("scripts/quick-starter.py").toString().replace(/^file:\/\//, "")
   property var allApps: []
   property var cmdQueue: []
-  property int cmdEpoch: 0
-  property int snapStartEpoch: 0
+  property bool snapQueued: false
 
   onSnapshotChanged: {
     if (panelLoader.item) {
@@ -63,10 +62,11 @@ Ui.BarWidget {
   }
 
   function refreshSnapshot() {
-    if (!snapProc.running) {
-      snapStartEpoch = cmdEpoch
-      snapProc.running = true
+    if (cmdProc.running || cmdQueue.length > 0) {
+      snapQueued = true
+      return
     }
+    if (!snapProc.running) snapProc.running = true
   }
 
   function runCommand(obj) {
@@ -74,7 +74,6 @@ Ui.BarWidget {
       cmdQueue.push(obj)
       return
     }
-    cmdEpoch += 1
     cmdProc.pendingArg = JSON.stringify(obj)
     cmdProc.running = true
   }
@@ -89,7 +88,7 @@ Ui.BarWidget {
           var data = JSON.parse(text)
           if (data && data.ok) {
             if (Array.isArray(data.apps)) root.allApps = data.apps
-            if (root.snapStartEpoch === root.cmdEpoch) {
+            if (!cmdProc.running && root.cmdQueue.length === 0) {
               root.snapshot = Object.assign({}, root.snapshot || {}, data)
             }
           }
@@ -114,9 +113,11 @@ Ui.BarWidget {
     onExited: {
       if (root.cmdQueue.length > 0) {
         var next = root.cmdQueue.shift()
-        root.cmdEpoch += 1
         cmdProc.pendingArg = JSON.stringify(next)
         cmdProc.running = true
+      } else if (root.snapQueued) {
+        root.snapQueued = false
+        if (!snapProc.running) snapProc.running = true
       }
     }
   }

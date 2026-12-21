@@ -217,6 +217,16 @@ class QuickStarterTests(unittest.TestCase):
             self.assertTrue(resp2["ok"])
             self.assertFalse(resp2["store"]["stay_open_on_close"])
 
+            t1 = qs.handle_command({"cmd": "toggle_stay_open_on_start"}, resp2["store"], store_file=store_file)
+            self.assertTrue(t1["store"]["stay_open_on_start"])
+            t2 = qs.handle_command({"cmd": "toggle_stay_open_on_start"}, t1["store"], store_file=store_file)
+            self.assertFalse(t2["store"]["stay_open_on_start"])
+
+            c1 = qs.handle_command({"cmd": "toggle_stay_open_on_close"}, t2["store"], store_file=store_file)
+            self.assertTrue(c1["store"]["stay_open_on_close"])
+            c2 = qs.handle_command({"cmd": "toggle_stay_open_on_close"}, c1["store"], store_file=store_file)
+            self.assertFalse(c2["store"]["stay_open_on_close"])
+
     def test_close_open_app_rejects_invalid_address(self):
         self.assertFalse(qs.close_open_app("0x123; rm -rf /"))
         self.assertFalse(qs.close_open_app("$(whoami)"))
@@ -304,6 +314,17 @@ class QuickStarterTests(unittest.TestCase):
                     self.assertEqual(bad["closed"], 0)
                     for call in mrun.call_args_list:
                         self.assertNotIn("closewindow", call[0][0])
+
+                with mock.patch.object(qs.subprocess, "run", return_value=FakeProc(0, clients)) as mrun:
+                    good = qs.handle_command(
+                        {"cmd": "close_one_app", "id": "0xabc1"}, store, store_file=store_file
+                    )
+                    self.assertTrue(good["ok"])
+                    self.assertEqual(good["closed"], 1)
+                    self.assertEqual(
+                        mrun.call_args_list[0][0][0],
+                        ["hyprctl", "dispatch", "closewindow", "address:0xabc1"],
+                    )
 
 
 if __name__ == "__main__":
