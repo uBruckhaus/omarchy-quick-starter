@@ -270,6 +270,33 @@ class QuickStarterTests(unittest.TestCase):
                 [{"workspace": "1", "app_name": "com.visualstudio.code", "title": "VS Code"}],
             )
         )
+        # Flatpak boolean flag (--file-forwarding) must not swallow app id
+        flatpak_ff = {
+            "workspace": "1",
+            "app_name": "Visual Studio Code",
+            "exec": "/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=code --file-forwarding com.visualstudio.code @@u @@",
+        }
+        self.assertTrue(
+            qs.is_pair_running_on_workspace(
+                flatpak_ff,
+                [{"workspace": "1", "app_name": "com.visualstudio.code", "title": "VS Code"}],
+            )
+        )
+        # sh -c "exec ..." and /bin/env wrappers + Unicode workspace name (①)
+        sh_pair = {"workspace": "①", "app_name": "Kitty", "exec": 'sh -c "exec kitty"'}
+        self.assertTrue(
+            qs.is_pair_running_on_workspace(
+                sh_pair,
+                [{"workspace": "", "workspace_name": "①", "app_name": "kitty", "title": "Kitty"}],
+            )
+        )
+        env_pair = {"workspace": "2", "app_name": "Firefox", "exec": "/bin/env -u WAYLAND_DISPLAY FOO=1 firefox"}
+        self.assertTrue(
+            qs.is_pair_running_on_workspace(
+                env_pair,
+                [{"workspace": "2", "app_name": "firefox", "title": "Mozilla Firefox"}],
+            )
+        )
         # PWA --app-id must NOT match an ordinary Chrome window
         pwa_pair = {
             "workspace": "1",

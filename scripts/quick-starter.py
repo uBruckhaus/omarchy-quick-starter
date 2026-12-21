@@ -526,10 +526,16 @@ def close_all_open_apps() -> int:
     return closed
 
 
+FLATPAK_ID_RE = re.compile(r"^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+$")
+
+
 def _norm_ws(ws: str) -> str:
     s = ws.strip()
-    if s.isdigit():
-        return str(int(s))
+    if s.isdecimal():
+        try:
+            return str(int(s))
+        except ValueError:
+            pass
     return s.lower()
 
 
@@ -560,13 +566,11 @@ def _extract_exec_identifiers(exec_cmd: str) -> tuple[str, str, str, str]:
             app_id = tok.split("=", 1)[1].strip("\"'").lower()
         elif tok.startswith("--command="):
             flatpak_cmd = Path(tok.split("=", 1)[1].strip("\"'")).name.lower()
-        elif tok in ("env", "/usr/bin/env"):
-            pass
-        elif "=" in tok and not tok.startswith("/") and not bin_name:
-            pass
+        elif not bin_name and (Path(tok).name in ("env", "exec") or ("=" in tok and not tok.startswith("/"))):
+            if Path(tok).name == "env" and i + 1 < len(tokens) and tokens[i + 1] in ("-u", "--unset"):
+                i += 1
         elif tok.startswith("-"):
-            # Skip option value for flags like `--branch stable` or `--profile-directory Default`
-            if "=" not in tok and i + 1 < len(tokens) and not tokens[i + 1].startswith("-") and is_flatpak:
+            if not bin_name and tok in ("-u", "--unset") and i + 1 < len(tokens):
                 i += 1
         elif not bin_name:
             base = Path(tok).name.lower()
@@ -575,7 +579,7 @@ def _extract_exec_identifiers(exec_cmd: str) -> tuple[str, str, str, str]:
                 bin_name = base
             else:
                 bin_name = base
-        elif is_flatpak and tok != "run" and not flatpak_id:
+        elif is_flatpak and not flatpak_id and FLATPAK_ID_RE.match(tok):
             flatpak_id = tok.lower()
         i += 1
 
