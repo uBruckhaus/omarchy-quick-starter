@@ -97,6 +97,13 @@ Ui.Panel {
     onTriggered: root.launchedFlash = false
   }
 
+  Timer {
+    id: refreshAppsTimer
+    interval: 350
+    repeat: false
+    onTriggered: root.send({ cmd: "refresh_open_apps" })
+  }
+
   readonly property var languageOptions: {
     var opts = [{ value: "auto", label: root.t("systemLanguage", [I18n.languageName(root.systemLang)]) }]
     for (var i = 0; i < I18n.LANGUAGES.length; i++) opts.push(I18n.LANGUAGES[i])
@@ -122,7 +129,7 @@ Ui.Panel {
       anchors.fill: parent
       blocked: wsInput.activeFocus || searchInput.activeFocus || configInput.activeFocus
       onCloseRequested: {
-        if (root.openAppsDropdown) root.openAppsDropdown = false
+        if (root.openAppsDropdown && !root.settingsOpen && !root.showWelcome) root.openAppsDropdown = false
         else if (root.configMode !== "") root.configMode = ""
         else if (root.settingsOpen) root.settingsOpen = false
         else root.close()
@@ -163,12 +170,18 @@ Ui.Panel {
               Ui.Button {
                 iconText: "󰋗"
                 tooltipText: root.t("welcomeTitle")
-                onClicked: root.showWelcomeOverlay = !root.showWelcomeOverlay
+                onClicked: {
+                  root.openAppsDropdown = false
+                  root.showWelcomeOverlay = !root.showWelcomeOverlay
+                }
               }
               Ui.Button {
                 iconText: "󰒓"
                 tooltipText: root.t("settings")
-                onClicked: root.settingsOpen = true
+                onClicked: {
+                  root.openAppsDropdown = false
+                  root.settingsOpen = true
+                }
               }
             }
           }
@@ -795,6 +808,7 @@ Ui.Panel {
                     onClicked: {
                       root.send({ cmd: "close_all_apps" })
                       root.openAppsDropdown = false
+                      refreshAppsTimer.restart()
                       if (!root.stayOpenOnClose) root.close()
                     }
                   }
@@ -865,6 +879,7 @@ Ui.Panel {
                             iconText: "󰅖"
                             onClicked: {
                               root.send({ cmd: "close_one_app", id: modelData.id })
+                              refreshAppsTimer.restart()
                               if (!root.stayOpenOnClose) root.close()
                             }
                           }
@@ -910,6 +925,7 @@ Ui.Panel {
                   root.launchedFlash = true
                   flashTimer.restart()
                   root.send({ cmd: "start_all" })
+                  refreshAppsTimer.restart()
                   if (!root.stayOpenOnStart) root.close()
                 }
               }

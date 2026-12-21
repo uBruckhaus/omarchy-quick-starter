@@ -94,7 +94,7 @@ Ui.BarWidget {
       onStreamFinished: {
         try {
           var data = JSON.parse(text)
-          if (data && data.ok) root.snapshot = data
+          if (data && data.ok) root.snapshot = Object.assign({}, root.snapshot || {}, data)
         } catch (e) {}
       }
     }

@@ -697,7 +697,7 @@ def handle_command(cmd: dict, store: dict, store_file: Path = STORE_FILE) -> dic
         addr = str(cmd.get("id") or "")
         closed = close_open_app(addr)
         return {
-            "ok": closed,
+            "ok": True,
             "closed": 1 if closed else 0,
             "store": store,
             "workspaces": list_workspaces(store.get("custom_workspaces", [])),

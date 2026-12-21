@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 import stat
 import tempfile
@@ -220,6 +221,61 @@ class QuickStarterTests(unittest.TestCase):
         self.assertFalse(qs.close_open_app("0x123; rm -rf /"))
         self.assertFalse(qs.close_open_app("$(whoami)"))
         self.assertFalse(qs.close_open_app("not-an-address"))
+
+    def test_list_open_apps_and_close_open_app(self):
+        clients = json.dumps(
+            [
+                {
+                    "address": "0xabc1",
+                    "class": "firefox",
+                    "title": "Docs",
+                    "workspace": {"id": 2, "name": "2"},
+                },
+                {
+                    "address": "0xabc2",
+                    "class": "ubruckhaus.quick-starter",
+                    "title": "Quick Starter",
+                    "workspace": {"id": 1, "name": "1"},
+                },
+                {
+                    "address": "0xabc3",
+                    "class": "kitty",
+                    "title": "Scratch",
+                    "workspace": {"id": -99, "name": "special:scratchpad"},
+                },
+                {
+                    "address": "bad;id",
+                    "class": "evil",
+                    "title": "Bad",
+                    "workspace": "not-a-dict",
+                },
+            ]
+        )
+
+        class FakeProc:
+            def __init__(self, returncode=0, stdout=""):
+                self.returncode = returncode
+                self.stdout = stdout
+
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "sig"}):
+            with mock.patch.object(qs.subprocess, "run", return_value=FakeProc(0, clients)):
+                windows = qs.list_open_apps()
+            self.assertEqual(len(windows), 2)
+            self.assertEqual(windows[0]["id"], "0xabc1")
+            self.assertEqual(windows[0]["workspace"], "2")
+            self.assertEqual(windows[1]["id"], "0xabc3")
+            self.assertEqual(windows[1]["workspace"], "special:scratchpad")
+
+            with mock.patch.object(qs.subprocess, "run", return_value=FakeProc(0)) as mrun:
+                self.assertTrue(qs.close_open_app("0xabc1"))
+                mrun.assert_called_once()
+                self.assertEqual(
+                    mrun.call_args[0][0],
+                    ["hyprctl", "dispatch", "closewindow", "address:0xabc1"],
+                )
+
+            with mock.patch.object(qs.subprocess, "run", return_value=FakeProc(1)):
+                self.assertFalse(qs.close_open_app("0xabc1"))
 
 
 if __name__ == "__main__":

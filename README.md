@@ -10,7 +10,8 @@ A friendly, two-column workspace & app quick starter for the Omarchy bar. Design
   - **Column 2 — Pick App**: Search installed desktop applications and click once to pair them with the selected workspace.
 - **Named Starter Presets**: Create, switch, rename, and delete named setups (e.g. *Morning Work*, *Coding*, *Gaming*).
 - **Autostart on Reboot**: Toggle reboot/login autostart for your chosen preset (writes an XDG autostart `.desktop` entry).
-- **Clear All (with 5s Undo), Close Open Apps & Start All**: Safely clear your list, gracefully close all open Hyprland windows across workspaces, or launch every paired app directly onto its assigned workspace.
+- **Clear All (with 5s Undo), Open Apps Dropdown & Start All**: Safely clear your list, inspect and gracefully close all or individual open Hyprland windows across workspaces via **Open Apps (N)**, or launch every paired app directly onto its assigned workspace.
+- **Queue Sorting & Stay-Open Settings**: Sort the **Ready to Start** queue by workspace or app name, and configure whether Quick Starter stays open after starting or closing apps.
 - **Theme & Glass Reflection**: Follows your active Omarchy theme colors (`Commons.Color`) and optional Theme Manager popup transparency/glass style (`PopupGlass.qml`).
 - **Bar Quick Action**: Left-click the bar chip to open the panel; right-click to immediately run **Start All** for the active preset.
 
@@ -23,7 +24,7 @@ To remove: disable **Quick Starter** in Bar settings, delete `~/.config/omarchy/
 ## Capabilities
 
 - `autostart`: Writes/removes `~/.config/autostart/ubruckhaus.quick-starter-autolaunch.desktop` only when the user explicitly toggles **Autostart on reboot** for a preset (atomic owner-checked write, verifies plugin ownership marker, never follows symlinks or modifies unrelated files).
-- `hyprctl`: Queries live workspaces (`hyprctl workspaces -j`), spawns paired apps onto their target workspaces (`hyprctl dispatch exec`), and closes open client windows (`hyprctl clients -j` + `hyprctl dispatch closewindow`) only when the user clicks **Close Open Apps**.
+- `hyprctl`: Queries live workspaces (`hyprctl workspaces -j`), spawns paired apps onto their target workspaces (`hyprctl dispatch exec`), and lists/closes open client windows (`hyprctl clients -j` + `hyprctl dispatch closewindow`) when the user opens **Open Apps** or clicks **Close All** / per-window close.
 
 ## Languages and settings
 
